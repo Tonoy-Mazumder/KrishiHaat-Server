@@ -1,8 +1,14 @@
 import { toNodeHandler } from 'better-auth/node';
 import cors from 'cors';
-import express, { type Express, type Request, type Response } from 'express';
+import express, {
+  type Express,
+  type NextFunction,
+  type Request,
+  type Response,
+} from 'express';
 import type { AppAuth } from './config/auth.js';
 import { env } from './config/env.js';
+import { userRouter } from './modules/user/user.route.js';
 
 export function createApp(auth: AppAuth): Express {
   const app: Express = express();
@@ -25,6 +31,18 @@ export function createApp(auth: AppAuth): Express {
       message: 'KrishiHaat API is running',
     });
   });
+
+  app.use('/api/users', userRouter);
+
+  app.use(
+    (err: unknown, _req: Request, res: Response, _next: NextFunction): void => {
+      console.error('Unhandled server error:', err);
+      res.status(500).json({
+        success: false,
+        message: 'Internal server error',
+      });
+    }
+  );
 
   return app;
 }
