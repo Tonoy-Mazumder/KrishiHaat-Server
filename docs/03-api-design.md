@@ -82,22 +82,23 @@ Every endpoint, rule, and responsibility below carries a source classification. 
 | Issuance | Application issues its own JWT **only after** BetterAuth confirms a successful login server-side; never trusts client-asserted identity or email | **Confirmed (D13)** |
 | Signing key | `JWT_SECRET` from server environment configuration | **Req** |
 | Payload | Authenticated user's **email** only; no authoritative `role` or `isVerified` claims | **Confirmed (D13)** |
-| Expiry | **Proposed: 15 minutes** | **Proposed (D13)** |
+| Expiry | **15 minutes** (**Confirmed — API-09**) | **Confirmed (D13, API-09)** |
 | Transport | `Authorization: Bearer <token>` only; **no cookie-based JWT transport**; the Bearer contract is never replaced | **Req** + **Confirmed (D13)** |
 | Client storage | Not specified; localStorage carries XSS exposure and is never claimed safe | **Proposed / Open** |
 | Coexistence | BetterAuth session serves BetterAuth-managed auth/server API operations; application JWT authenticates Express application API routes | **Confirmed (D13)** |
-| Logout / revocation | Logout terminates the BetterAuth session and clears the client JWT; **no revocation store exists**, so a retained JWT may remain valid until expiry — bounded, not eliminated, by the proposed 15-minute expiry | **Proposed handling + confirmed limitation (D13)** |
+| Dual-credential identity check | Before profile (`auth.api.updateUser`) or admin (`auth.api.adminUpdateUser`) operations, verify **both** the BetterAuth session (`fromNodeHeaders(req.headers)`) and the application Bearer JWT, and compare their normalized email addresses (`toLowerCase()`); reject on missing/expired session or email mismatch | **Confirmed (D12, D13, API-02)** |
+| Logout / revocation | BetterAuth sign-out (`POST /api/auth/sign-out`) terminates the BetterAuth session, plus client-side removal of the application JWT; **no revocation store exists**, so a retained JWT may remain valid until expiry — bounded, not eliminated, by the 15-minute expiry | **Confirmed (D13, API-04, API-09)** |
 
 ### 2.3 Middleware chain
 
 `verifyToken`, `verifyUser`, `verifyOperator`, and `verifyAdmin` (**Req**, `00` L397–L411):
 
 1. `verifyToken` verifies the Bearer JWT signature and expiry and places the authenticated **email** on `req.user` (**Req** + **Confirmed (D13)**).
-2. `verifyUser` / `verifyOperator` / `verifyAdmin` perform a **fresh database lookup by that email on every protected request** and check the current `role` (and `isVerified` where required for batch create/update) (**Req** + **Confirmed (D13)**).
+2. `verifyUser` / `verifyOperator` / `verifyAdmin` perform a **fresh database lookup by that email on every protected request** and check the current `role` (and `isVerified` where required for batch create/update) (**Req** + **Confirmed (D13, API-09)**).
 3. Every identity-based filter uses the email from the token — never one from the URL or body (**Req**).
-4. Missing/invalid token → **401**; authenticated but wrong role or insufficient verification → **403** (**Req**).
+4. Missing/invalid token → **401**; authenticated but wrong role or insufficient verification → **403** (**Req** + **Confirmed (API-02)**).
 
-**Open (API-04):** exact HTTP paths for the BetterAuth handler, application JWT issuance, logout, profile update, and session endpoints are not specified in `00`/`01`/`02` and must not be invented.
+**Confirmed (API-04 — Auth & Profile Paths):** `ALL /api/auth/*splat` (BetterAuth handler), `POST /api/users/jwt` (app JWT issuance), `GET /api/users/me` (current user read), `PATCH /api/users/profile` (profile update), and `POST /api/auth/sign-out` (BetterAuth sign-out + client JWT removal). Non-auth missing paths remain **Open (API-04)**.
 
 ---
 
@@ -127,7 +128,7 @@ Additional role rules to preserve:
 - **Invoice download:** only the owning buyer of a `paid` order (**Req** + **Confirmed (D19)**).
 - **Refund initiation:** only an authenticated Admin (`verifyAdmin`); operators and buyers have no refund path (**Confirmed (D4)**).
 - **Admin user management:** view/list users, filter by role, verify/unverify operators — nothing else (**Req** + **Confirmed (D15)**).
-- **`isVerified` gate mapping:** `00` L403 explicitly ties `isVerified` to batch create/update only; unverified operators can log in and view their dashboard (with a verification banner, Add Batch blocked). Whether `isVerified` is additionally enforced on other operator read/status endpoints is **Open** — it is not silently extended here.
+- **`isVerified` gate mapping (Confirmed — API-09):** `00` L403 ties `isVerified` to batch create/update only (`POST /api/batches`, `PATCH /api/batches/:id` → `403` when `isVerified: false`). Unverified operators **may** log in and access their dashboard and statistics (`GET /api/operator/stats`), where the UI shows a verification banner and blocks Add Batch.
 
 ---
 
@@ -139,9 +140,10 @@ Additional role rules to preserve:
 
 | Method | Path | Access | Responsibility | Source |
 | --- | --- | --- | --- | --- |
-| — | *(BetterAuth handler path not specified)* | Public / authenticated | Registration (`user`/`operator`, password ≥6 chars upper+lower, 64-district dropdown, phone, farm name for operators), email/password login, Google login, logout, session lifecycle; role coercion; `isVerified: false` for operators; validation + E.164 normalization of `phone` and canonical district membership before account writes | **Req** (behavior) + **Confirmed (D1, D7A, D7B, D13)** / **Open** (path) |
-| — | *(JWT issuance path not specified)* | Authenticated (post-BetterAuth login) | Issue application JWT signed with `JWT_SECRET`, email-only payload, after server-side BetterAuth login confirmation; return token for `Authorization: Bearer <token>` | **Req** (JWT/Bearer) + **Confirmed (D13)** / **Open** (path, Proposed expiry 15 min) |
-| — | *(Profile update path not specified)* | All logged-in roles | Update `name`, `image`, `phone`, `district`, `address`, `farmName` through `auth.api.updateUser` exclusively; email and role read-only; new name/photo appear without logout; D7A/D7B validation before write | **Req** (editable fields) + **Confirmed (D7A, D7B, D12)** / **Open** (path) |
+| `ALL` | `/api/auth/*splat` | Public / authenticated | BetterAuth handler (`toNodeHandler`): registration (`user`/`operator`, password ≥6 chars upper+lower, 64-district dropdown, phone, farm name for operators), email/password login, Google login, `POST /api/auth/sign-out` (+ client JWT removal), session lifecycle; role coercion; `isVerified: false` for operators; validation + E.164 normalization of `phone` and canonical district membership before account writes | **Req** (behavior) + **Confirmed (D1, D7A, D7B, D13, API-04)** |
+| `POST` | `/api/users/jwt` | Authenticated (BetterAuth session) | Issue application JWT signed with `JWT_SECRET`, email-only payload, 15-minute expiry, after server-side BetterAuth session confirmation; return token for `Authorization: Bearer <token>` | **Req** (JWT/Bearer) + **Confirmed (D13, API-04, API-09)** |
+| `GET` | `/api/users/me` | All logged-in roles (`verifyToken`) | Return current user profile via fresh DB lookup on the read-only `User` model using `req.user.email` from the Bearer JWT | **Confirmed (D1, D13, API-04, API-09)** |
+| `PATCH` | `/api/users/profile` | All logged-in roles (`verifyToken` + BetterAuth session) | Verify both Bearer JWT and BetterAuth session and compare normalized emails (`toLowerCase()`); validate D7A/D7B fields; update `name`, `image`, `phone`, `district`, `address`, `farmName` exclusively via `auth.api.updateUser`; email and role read-only; new name/photo appear without logout | **Req** (editable fields) + **Confirmed (D7A, D7B, D12, D13, API-04)** |
 | `GET` | `/api/v1/reference-data/districts` | Public | Return the canonical 64 Bangladesh districts from the static server constant, **no database query**; explicitly **not** a Req requirement; versioning conflict noted in API-01 | **Proposed (D7A)** |
 
 ### 4.2 Crops
@@ -295,33 +297,39 @@ Concrete example from `00` L394 (documentation of a Req query, not new contract)
 
 ## 7. Error Response Format and HTTP Status Codes
 
-### 7.1 Confirmed status codes
+### 7.1 Confirmed error envelope and status codes (Req + Confirmed API-02)
+
+- **Express error response format (`Confirmed — API-02`):** `{ "success": false, "message": "<human-readable error>" }` for Express-handled endpoints.
+- **BetterAuth native responses (`Confirmed — API-02`):** Endpoints handled directly by BetterAuth (`ALL /api/auth/*splat`) return BetterAuth's native error responses, kept separate from the Express error envelope.
 
 | Condition | Status | Source |
 | --- | --- | --- |
-| Missing or invalid application JWT | **401** | **Req** (00 L401) |
-| Authenticated but wrong role, or insufficient verification where enforced | **403** | **Req** (00 L401, L403) |
+| Validation errors (request inputs, D7A district, D7B phone, password policy) | **400** | **Confirmed (API-02)** |
+| Missing or invalid application JWT | **401** | **Req** (00 L401) + **Confirmed (API-02)** |
+| Missing/expired BetterAuth session or JWT/session normalized-email mismatch (on dual-credential routes) | **401** | **Confirmed (D12, D13, API-02)** |
+| Authenticated but wrong role, or unverified operator on batch create/update | **403** | **Req** (00 L401, L403) + **Confirmed (API-02, API-09)** |
+| Duplicate registration email (`"email already exists"`) or duplicate-resource conflicts (e.g., duplicate crop name `E11000`) | **409** | **Req** (`"email already exists"`) + **Confirmed (D9D, API-02)** |
 | Invalid Stripe webhook signature / unverified payload | Reject with an error status; write nothing | **Confirmed (D3, D17)** |
 
-### 7.2 Documented error cases without a confirmed global body/status convention
+### 7.2 Documented error cases with remaining non-auth status/body gaps
 
-`02` §11 **D9D** and §4.1 explicitly record an **API error-convention gap**: no global HTTP status/response format is defined for duplicate crop names or BetterAuth API errors. This draft preserves that gap rather than inventing an error envelope (**Open (API-02)**).
+Where non-auth domain endpoints still have endpoint-specific status nuances (such as review or invoice eligibility), those nuances are noted below alongside the confirmed **API-02** Express envelope `{ success: false, message }`.
 
 | Error case | Required outcome | Status/body |
 | --- | --- | --- |
-| Duplicate registration email | "email already exists" message | **Req** (message) / **Open** (status, envelope) |
-| Duplicate crop name on create or rename (including case-only variants and inactive crops) | Index-authoritative `E11000` mapped to a clear client error; service pre-check only improves the message | **Confirmed (D9A–D9D)** / **Open** (status, envelope) |
-| Crop referenced by any batch on `DELETE /api/crops` | Rejected; only deactivation permitted (UI: error toast) | **Req** / **Open** (status, envelope) |
-| Batch with confirmed orders on `DELETE /api/batches/:id`, or editing a non-open batch, or `totalKg` below kg sold | Rejected | **Req** / **Open** (status, envelope) |
-| Invalid batch status transition | Rejected; `delivered` and `cancelled` final | **Req** / **Open** (status, envelope) |
-| Order ineligible (not open, past harvest date, sold out / `quantityKg > availableKg`, below `minOrderKg`) | Rejected | **Req** / **Open** (status, envelope) |
+| Duplicate registration email | `"email already exists"` message | **Req** (message) + **Confirmed (API-02: `409` on Express; BetterAuth native on `/api/auth/*splat`)** |
+| Duplicate crop name on create or rename (including case-only variants and inactive crops) | Index-authoritative `E11000` mapped to a clear client error; service pre-check only improves the message | **Confirmed (D9A–D9D, API-02: `409`, `{ success: false, message }`)** |
+| Crop referenced by any batch on `DELETE /api/crops` | Rejected; only deactivation permitted (UI: error toast) | **Req** + **Confirmed (API-02)** / **Open** (exact 400 vs 409) |
+| Batch with confirmed orders on `DELETE /api/batches/:id`, or editing a non-open batch, or `totalKg` below kg sold | Rejected | **Req** + **Confirmed (API-02)** / **Open** (exact 400 vs 409) |
+| Invalid batch status transition | Rejected; `delivered` and `cancelled` final | **Req** + **Confirmed (API-02)** / **Open** (exact 400 vs 409) |
+| Order ineligible (not open, past harvest date, sold out / `quantityKg > availableKg`, below `minOrderKg`) | Rejected | **Req** + **Confirmed (API-02)** |
 | Atomic inventory guard returns `null` after VALID payment | Order `cancelled` / `refund_pending`, `VALID` payment kept, success page shows "sold out, refund pending" | **Req** |
 | Review ineligible (not owner, not delivered, already reviewed) | Rejected by the atomic `review: null` guard | **Req** + **Confirmed (D14, D18)** / **Proposed** (403/409 per `02` §3.6) / **Open** (final status) |
 | Invoice not paid, not owner, or payment cross-check mismatch | Refuse to render and log | **Req** (paid/owner) + **Confirmed (D19)** / **Proposed** (guard) / **Open** (status) |
-| Admin refund amount > `refundableAmount`, or gateway cannot execute refund | Reject initiation; no `succeeded` refund entry is created; no alternative refund mechanism invented | **Confirmed (D4, D20, D21)** / **Open** (status, envelope) |
+| Admin refund amount > `refundableAmount`, or gateway cannot execute refund | Reject initiation; no `succeeded` refund entry is created; no alternative refund mechanism invented | **Confirmed (D4, D20, D21)** / **Open** (status) |
 | Duplicate `VALID` payment insert (`E11000`) | Handled idempotently as already-confirmed; no double confirmation, no double decrement, no unhandled server error | **Confirmed (D16)** |
 | Replayed or conflicting Stripe event | Duplicate claim acknowledged without processing; aborted transaction returns retryable error so Stripe redelivers | **Confirmed (D3, D4)** |
-| Gemini free-tier / API failure | Friendly error message including free-tier limits; loading state in UI | **Req** / **Open** (status, body) |
+| Gemini free-tier / API failure | Friendly error message including free-tier limits; loading state in UI | **Req** / **Open** (status) |
 
 ---
 
@@ -457,19 +465,27 @@ No request-rate limits, throttling thresholds, or abuse-protection rules exist i
 
 ## 11. Decisions Still Needed Before the API Contract Can Be Finalized
 
-Every item below is an **Open** API contract decision (API-01 through API-11) — not a confirmed requirement. Until resolved, the corresponding paths, request/response contracts, status codes, or behaviors cannot be finalized. Implementation and release verification checks are **not** API contract decisions and are tracked separately in [Section 12](#12-implementation-and-release-verification-checklist).
+Every item in the open table below is an **Open** API contract decision — not a confirmed requirement. Until resolved, the corresponding paths, request/response contracts, status codes, or behaviors cannot be finalized. Implementation and release verification checks are **not** API contract decisions and are tracked separately in [Section 12](#12-implementation-and-release-verification-checklist).
+
+### Resolved in this revision
+
+| # | Decision | Resolution |
+| --- | --- | --- |
+| **API-02** | **Express error response format & core status codes** | **RESOLVED.** Express endpoints return `{ success: false, message }`. Status codes: `400` validation (including D7A/D7B and password policy), `401` missing/invalid JWT or missing/expired BetterAuth session or JWT/session email mismatch, `403` wrong role or unverified operator on batch create/update, `409` duplicate email (`"email already exists"`) or duplicate-resource conflicts. Endpoints handled directly by BetterAuth (`ALL /api/auth/*splat`) keep BetterAuth's native error responses separate from the Express envelope. |
+| **API-04 (Auth & Profile)** | **Authentication and profile HTTP paths** | **RESOLVED (Auth & Profile paths only).** Confirmed routes: `ALL /api/auth/*splat` (BetterAuth handler, including `POST /api/auth/sign-out`), `POST /api/users/jwt` (Express app JWT issuance), `GET /api/users/me` (Express current user read), `PATCH /api/users/profile` (Express profile update via `auth.api.updateUser` after dual-credential email check). Logout = BetterAuth sign-out + client-side application JWT removal. Remaining non-auth missing paths stay **Open** below. |
+| **API-09** | **Auth operational details & `isVerified` gate** | **RESOLVED.** Application JWT expires in **15 minutes**, carries **email only** in its payload, and protected requests perform a **fresh DB lookup** by email. Unverified operators may access their dashboard and statistics (`GET /api/operator/stats`), but cannot create or update batches (`403`). Dual-credential routes (`PATCH /api/users/profile`, `PATCH /api/admin/users/:id/verify`) verify both the BetterAuth session and the Bearer JWT and compare their normalized email addresses (`toLowerCase()`) before calling `auth.api.updateUser()` / `auth.api.adminUpdateUser()`. |
+
+### Remaining open API decisions
 
 | # | Decision / conflict | Why it blocks finalization |
 | --- | --- | --- |
 | **API-01** | **Base path / versioning inconsistency:** `00` uses `/api/...` everywhere; `02` §8.9 (D7A) proposes `GET /api/v1/reference-data/districts`. | Decide global `/api/v1`, one-off Proposed route, or revert to `/api/...`. |
-| **API-02** | **Global API error response format & status-code convention (D9D gap).** `02` defines no global status/body convention for duplicate crop names or BetterAuth API errors. | Blocks error envelopes and exact status codes across all endpoints (including review/invoice/refund/Gemini failures). |
 | **API-03** | **Rate limiting / abuse protection.** No Req or DB-design limits exist. | Numeric thresholds for auth, order/payment init, callbacks/webhooks, refunds, and Gemini must be confirmed, not invented. |
-| **API-04** | **Missing HTTP paths.** Not specified in `00`/`01`/`02`: BetterAuth handler, app JWT issuance, logout, profile update, `:id` style for crop PATCH/DELETE, SSLCommerz `success_url`/`fail_url`/`cancel_url`, Stripe webhook, admin refund initiation, review submission, invoice download, order details by ID, user dashboard stats. | All are marked **Open** rather than invented; frontend route paths in `00` are not Express API paths. |
+| **API-04 (Non-auth)** | **Remaining missing non-auth HTTP paths.** Not specified in `00`/`01`/`02`: `:id` style for crop PATCH/DELETE, SSLCommerz `success_url`/`fail_url`/`cancel_url`, Stripe webhook, admin refund initiation, review submission, invoice download, order details by ID, user dashboard stats. | All remain **Open** rather than invented; frontend route paths in `00` are not Express API paths. |
 | **API-05** | **Gateway selection, order-creation vs payment-initialization split, Stripe integration choice & availability contract.** D2 requires `payments.gateway`, but no Req rule defines how gateway is chosen (client field, server config, feature flag), whether `POST /api/orders` triggers initialization or a separate `POST /api/payment/init` request does, the API behavior when Stripe is selected under D21 (Bangladesh unsupported) or D20 (BDT settlement unconfirmed), or whether Stripe uses Checkout Session (including `checkout.session.completed` and asynchronous payment-outcome webhook coverage) or a direct PaymentIntent. | Blocks `POST /api/orders` and `POST /api/payment/init` request/response contracts, the final initialization workflow, and the Stripe webhook event contract without weakening webhook authority. |
 | **API-06** | **Refund API surface & order-status enum gap.** D4 confirms Admin-only partial refunds but no HTTP path, body, or response representation. `02` §10.7 also flags whether to expose a separate `partially_refunded` order `paymentStatus`. | Blocks the refund endpoint contract and order-status response enum. |
 | **API-07** | **AI feature scope and contracts.** `00` requires "any useful AI feature" and lists 4 candidate ideas (Harvest Assistant chatbot, Batch description writer, Storage/recipe tips, Price suggestion) with only `POST /api/ai/...`. | Endpoint names, request/response schemas, and role access for operator-oriented ideas are undecided. |
 | **API-08** | **Query parameter & response-envelope details.** Only `GET /api/batches` has a concrete response shape (`{ batches, total, page, totalPages }`) and one literal sort example (`price-asc`). Full `sort` enum, filter/status values and pagination rules for all other list endpoints, `GET /api/crops` active-only behavior, and how the farm average rating is delivered are undefined. | Blocks final list/analytics response contracts and client query builders. |
-| **API-09** | **Auth operational details.** D13's 15-minute JWT expiry and no-revocation limitation are documented but operationally unresolved; the `isVerified` gate must be mapped explicitly per endpoint (Req ties it to batch create/update only; unverified operators can log in and view their dashboard). | Blocks token lifecycle/refresh guidance and precise 403 conditions for unverified operators. |
 | **API-10** | **SSLCommerz IPN listener coverage only.** `00` mandates deployed `success_url`/`fail_url`/`cancel_url` plus Validation API checks; IPN listener behavior is unspecified in `00`/`01`/`02`. | Decide callbacks-only vs adding an IPN endpoint without weakening server-side verification. Separate from **API-11 (D22)**; does not resolve same-ID retry/re-initialization. |
 | **API-11 (D22)** | **SSLCommerz same-ID retry / re-initialization compatibility only.** Option A (reuse the order-level `tranId` on every init) vs Option B (distinct `tran_id` per init call, conflicting with Req's shared `tranId`). Official SDK guidance says "use unique `tran_id` for each API call"; no official source confirms same-ID re-init after FAILED/CANCELLED or documents explicit duplicate-ID rejection. | Blocks SSLCommerz retry/re-init API semantics. Must **not** assume reuse works; no attempt-scoped gateway ID is introduced here. Separate from **API-10** (IPN coverage). |
 
