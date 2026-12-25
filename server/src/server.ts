@@ -1,10 +1,14 @@
-import { env } from './config/env.js';
+import { createApp } from './app.js';
+import { createAuth } from './config/auth.js';
 import { connectDatabase, disconnectDatabase } from './config/db.js';
-import { app } from './app.js';
+import { env } from './config/env.js';
 
 async function startServer(): Promise<void> {
   try {
     await connectDatabase(env.mongodbUri);
+
+    const auth = createAuth();
+    const app = createApp(auth);
 
     const server = app.listen(env.port, () => {
       console.log(`KrishiHaat server listening on port ${env.port}`);
