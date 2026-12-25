@@ -6,7 +6,15 @@ export interface EnvConfig {
   port: number;
   mongodbUri: string;
   corsAllowedOrigins: string[];
+  betterAuthSecret: string;
+  betterAuthUrl: string;
+  trustedOrigins: string[];
+  googleClientId: string;
+  googleClientSecret: string;
+  jwtSecret: string;
 }
+
+const MIN_SECRET_LENGTH = 32;
 
 function parsePort(rawPort: string | undefined): number {
   if (!rawPort || rawPort.trim() === '') {
@@ -38,23 +46,86 @@ function parseMongoUri(rawUri: string | undefined): string {
   return trimmed;
 }
 
-function parseCorsOrigins(rawOrigins: string | undefined): string[] {
-  if (!rawOrigins || rawOrigins.trim() === '') {
-    throw new Error('Missing required environment variable: CORS_ALLOWED_ORIGINS');
+function parseHttpUrl(name: string, rawValue: string | undefined): string {
+  if (!rawValue || rawValue.trim() === '') {
+    throw new Error(`Missing required environment variable: ${name}`);
   }
 
-  const origins = rawOrigins
+  const trimmed = rawValue.trim();
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('Unsupported protocol');
+    }
+    return trimmed;
+  } catch {
+    throw new Error(
+      `Invalid ${name} environment variable. Expected a valid http:// or https:// URL.`
+    );
+  }
+}
+
+function parseOriginList(name: string, rawValue: string | undefined): string[] {
+  if (!rawValue || rawValue.trim() === '') {
+    throw new Error(`Missing required environment variable: ${name}`);
+  }
+
+  const origins = rawValue
     .split(',')
     .map((origin) => origin.trim())
     .filter((origin) => origin.length > 0);
 
   if (origins.length === 0) {
     throw new Error(
-      'Invalid CORS_ALLOWED_ORIGINS environment variable. Provide at least one comma-separated origin.'
+      `Invalid ${name} environment variable. Provide at least one comma-separated URL.`
     );
   }
 
+  for (const origin of origins) {
+    try {
+      const parsed = new URL(origin);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        throw new Error('Unsupported protocol');
+      }
+    } catch {
+      throw new Error(
+        `Invalid ${name} environment variable. Each origin must be a valid http:// or https:// URL.`
+      );
+    }
+  }
+
   return origins;
+}
+
+function parseSecret(name: string, rawValue: string | undefined): string {
+  if (!rawValue || rawValue.trim() === '') {
+    throw new Error(`Missing required environment variable: ${name}`);
+  }
+
+  const trimmed = rawValue.trim();
+  if (trimmed.length < MIN_SECRET_LENGTH) {
+    throw new Error(
+      `Invalid ${name} environment variable. Secret must be at least ${MIN_SECRET_LENGTH} characters long.`
+    );
+  }
+
+  return trimmed;
+}
+
+function parseRequiredString(name: string, rawValue: string | undefined): string {
+  if (!rawValue || rawValue.trim() === '') {
+    throw new Error(`Missing required environment variable: ${name}`);
+  }
+
+  return rawValue.trim();
+}
+
+function collectError(errors: string[], fn: () => void): void {
+  try {
+    fn();
+  } catch (error) {
+    errors.push(error instanceof Error ? error.message : String(error));
+  }
 }
 
 function loadEnv(): EnvConfig {
@@ -63,24 +134,40 @@ function loadEnv(): EnvConfig {
   let port = 0;
   let mongodbUri = '';
   let corsAllowedOrigins: string[] = [];
+  let betterAuthSecret = '';
+  let betterAuthUrl = '';
+  let trustedOrigins: string[] = [];
+  let googleClientId = '';
+  let googleClientSecret = '';
+  let jwtSecret = '';
 
-  try {
+  collectError(errors, () => {
     port = parsePort(process.env.PORT);
-  } catch (error) {
-    errors.push(error instanceof Error ? error.message : String(error));
-  }
-
-  try {
+  });
+  collectError(errors, () => {
     mongodbUri = parseMongoUri(process.env.MONGODB_URI);
-  } catch (error) {
-    errors.push(error instanceof Error ? error.message : String(error));
-  }
-
-  try {
-    corsAllowedOrigins = parseCorsOrigins(process.env.CORS_ALLOWED_ORIGINS);
-  } catch (error) {
-    errors.push(error instanceof Error ? error.message : String(error));
-  }
+  });
+  collectError(errors, () => {
+    corsAllowedOrigins = parseOriginList('CORS_ALLOWED_ORIGINS', process.env.CORS_ALLOWED_ORIGINS);
+  });
+  collectError(errors, () => {
+    betterAuthSecret = parseSecret('BETTER_AUTH_SECRET', process.env.BETTER_AUTH_SECRET);
+  });
+  collectError(errors, () => {
+    betterAuthUrl = parseHttpUrl('BETTER_AUTH_URL', process.env.BETTER_AUTH_URL);
+  });
+  collectError(errors, () => {
+    trustedOrigins = parseOriginList('TRUSTED_ORIGINS', process.env.TRUSTED_ORIGINS);
+  });
+  collectError(errors, () => {
+    googleClientId = parseRequiredString('GOOGLE_CLIENT_ID', process.env.GOOGLE_CLIENT_ID);
+  });
+  collectError(errors, () => {
+    googleClientSecret = parseRequiredString('GOOGLE_CLIENT_SECRET', process.env.GOOGLE_CLIENT_SECRET);
+  });
+  collectError(errors, () => {
+    jwtSecret = parseSecret('JWT_SECRET', process.env.JWT_SECRET);
+  });
 
   if (errors.length > 0) {
     throw new Error(`Environment validation failed:\n- ${errors.join('\n- ')}`);
@@ -90,6 +177,12 @@ function loadEnv(): EnvConfig {
     port,
     mongodbUri,
     corsAllowedOrigins,
+    betterAuthSecret,
+    betterAuthUrl,
+    trustedOrigins,
+    googleClientId,
+    googleClientSecret,
+    jwtSecret,
   };
 }
 
