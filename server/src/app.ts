@@ -1,12 +1,23 @@
+import cors from 'cors';
 import express, { type Express, type Request, type Response } from 'express';
+import { env } from './config/env.js';
 
-const app: Express = express();
-const port = 3000;
+export const app: Express = express();
 
-app.get('/', (req: Request, res: Response) => {
-  res.send('Hello World!');
+app.use(
+  cors({
+    origin: env.corsAllowedOrigins,
+    credentials: true,
+  })
+);
+
+app.use(express.json());
+
+app.get('/', (_req: Request, res: Response) => {
+  res.status(200).json({
+    status: 'ok',
+    message: 'KrishiHaat API is running',
+  });
 });
 
-app.listen(port, () => {
-  console.log(`Example app listening on port ${port}`);
-});
+export default app;

@@ -1,9 +1,54 @@
-import express, { type Express, type Request, type Response } from 'express';
+import { env } from './config/env.js';
+import { connectDatabase, disconnectDatabase } from './config/db.js';
+import { app } from './app.js';
 
-const app: Express = express();
+async function startServer(): Promise<void> {
+  try {
+    await connectDatabase(env.mongodbUri);
 
-app.get('/', (req: Request, res: Response) => {
-  res.send('Hello World!');
-});
+    const server = app.listen(env.port, () => {
+      console.log(`KrishiHaat server listening on port ${env.port}`);
+    });
 
-app.listen(5000);
+    server.on('error', async (error: NodeJS.ErrnoException) => {
+      console.error(`HTTP server error: ${error.message}`);
+      try {
+        await disconnectDatabase();
+      } catch {
+        // Ignore cleanup errors during fatal server failure
+      }
+      process.exit(1);
+    });
+
+    const shutdown = async (signal: string): Promise<void> => {
+      console.log(`Received ${signal}. Shutting down gracefully...`);
+      server.close(async (closeError) => {
+        if (closeError) {
+          console.error(`Error closing HTTP server: ${closeError.message}`);
+          process.exit(1);
+        }
+        try {
+          await disconnectDatabase();
+        } catch (dbError) {
+          const message = dbError instanceof Error ? dbError.message : String(dbError);
+          console.error(`Error disconnecting from MongoDB: ${message}`);
+          process.exit(1);
+        }
+        process.exit(0);
+      });
+    };
+
+    process.on('SIGINT', () => {
+      void shutdown('SIGINT');
+    });
+    process.on('SIGTERM', () => {
+      void shutdown('SIGTERM');
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`Failed to start KrishiHaat server: ${message}`);
+    process.exit(1);
+  }
+}
+
+void startServer();
