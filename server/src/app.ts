@@ -10,6 +10,7 @@ import type { AppAuth } from './config/auth.js';
 import { env } from './config/env.js';
 import { adminRouter } from './modules/admin/admin.route.js';
 import { aiRouter } from './modules/ai/ai.route.js';
+import { cropRouter } from './modules/crop/crop.route.js';
 import { userRouter } from './modules/user/user.route.js';
 
 export function createApp(auth: AppAuth): Express {
@@ -36,6 +37,7 @@ export function createApp(auth: AppAuth): Express {
 
   app.use('/api/users', userRouter);
   app.use('/api/admin', adminRouter);
+  app.use('/api/crops', cropRouter);
   app.use('/api/ai', aiRouter);
 
   app.use(

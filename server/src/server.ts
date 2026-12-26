@@ -2,10 +2,16 @@ import { createApp } from './app.js';
 import { createAuth } from './config/auth.js';
 import { connectDatabase, disconnectDatabase } from './config/db.js';
 import { env } from './config/env.js';
+import { ensureCropIndexes } from './modules/crop/crop.model.js';
 
 async function startServer(): Promise<void> {
   try {
     await connectDatabase(env.mongodbUri);
+
+    // Ensure crop indexes (including case-insensitive unique name index) are
+    // created with the correct collation. This fixes indexes created without
+    // collation by Mongoose's autoIndex on first startup.
+    await ensureCropIndexes();
 
     const auth = createAuth();
     const app = createApp(auth);
