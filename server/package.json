@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@better-auth/mongo-adapter": "^1.7.32",
+    "@google/genai": "^3.12.0",
     "better-auth": "^1.7.32",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",

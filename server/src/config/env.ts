@@ -12,6 +12,7 @@ export interface EnvConfig {
   googleClientId: string;
   googleClientSecret: string;
   jwtSecret: string;
+  geminiApiKey: string;
 }
 
 const MIN_SECRET_LENGTH = 32;
@@ -140,6 +141,7 @@ function loadEnv(): EnvConfig {
   let googleClientId = '';
   let googleClientSecret = '';
   let jwtSecret = '';
+  let geminiApiKey = '';
 
   collectError(errors, () => {
     port = parsePort(process.env.PORT);
@@ -168,6 +170,9 @@ function loadEnv(): EnvConfig {
   collectError(errors, () => {
     jwtSecret = parseSecret('JWT_SECRET', process.env.JWT_SECRET);
   });
+  collectError(errors, () => {
+    geminiApiKey = parseRequiredString('GEMINI_API_KEY', process.env.GEMINI_API_KEY);
+  });
 
   if (errors.length > 0) {
     throw new Error(`Environment validation failed:\n- ${errors.join('\n- ')}`);
@@ -183,6 +188,7 @@ function loadEnv(): EnvConfig {
     googleClientId,
     googleClientSecret,
     jwtSecret,
+    geminiApiKey,
   };
 }
 

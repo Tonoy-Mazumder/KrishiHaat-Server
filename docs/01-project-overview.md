@@ -166,7 +166,7 @@ Every transaction is recorded in the `payments` collection (`VALID`, `FAILED`, o
 
 ### 6.9 AI assistant (Google Gemini)
 
-- Built with the **Google Gemini API**; the API key lives **only in the server `.env`**, the client calls the server API (`POST /api/ai/...`), and the code lives in `modules/ai`.
+- Built with the **Google Gemini API**; the API key lives **only in the server `.env`**, the client calls the server API (`POST /api/ai/chat`), and the code lives in `modules/ai`.
 - Every feature has a clear system instruction so it stays on topic for KrishiHaat, relevant database data (open batches, crop list) is sent where it makes sense, and the UI includes a loading state plus a friendly error message covering free-tier limits.
 - The feature is reachable from the navbar or the right dashboard and is described in the README.
 - Candidate ideas from the requirements: **Harvest Assistant chatbot** (buyer), **Batch description writer** (operator), **Storage and recipe tips** (buyer), **Price suggestion** (operator).
