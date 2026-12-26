@@ -20,6 +20,8 @@ export interface IUser {
   address?: string | null;
   farmName?: string | null;
   isVerified: boolean;
+  // Read-only view of Better Auth's createdAt; not declared in the schema (D8A).
+  createdAt: Date | string;
 }
 
 const userSchema = new Schema<IUser>(

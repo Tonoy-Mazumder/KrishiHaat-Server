@@ -3,7 +3,7 @@ import { APIError } from 'better-auth/api';
 import { fromNodeHeaders } from 'better-auth/node';
 import mongoose from 'mongoose';
 import { getAuth } from '../../config/auth.js';
-import { UserModel, type IUser } from '../user/user.model.js';
+import { UserModel, type IUser, type UserRole } from '../user/user.model.js';
 import { AppHttpError, type SafeUserProfile } from '../user/user.service.js';
 
 export { AppHttpError };
@@ -22,6 +22,60 @@ function toSafeUserProfile(user: IUser): SafeUserProfile {
     address: user.address ?? null,
     farmName: user.farmName ?? null,
     isVerified: Boolean(user.isVerified),
+  };
+}
+
+export interface AdminUserListItem extends SafeUserProfile {
+  createdAt: string;
+}
+
+export interface AdminUsersListResult {
+  users: AdminUserListItem[];
+  total: number;
+}
+
+function parseRoleQuery(rawRole: unknown): UserRole | undefined {
+  if (rawRole === undefined) {
+    return undefined;
+  }
+
+  if (rawRole === 'user' || rawRole === 'operator' || rawRole === 'admin') {
+    return rawRole;
+  }
+
+  throw new AppHttpError(400, 'Invalid role filter.');
+}
+
+function toAdminUserListItem(user: IUser): AdminUserListItem {
+  // Reuse the existing safe projection and add the Better Auth-owned createdAt.
+  const createdAt = user.createdAt instanceof Date
+    ? user.createdAt
+    : new Date(user.createdAt);
+
+  return {
+    ...toSafeUserProfile(user),
+    createdAt: createdAt.toISOString(),
+  };
+}
+
+/**
+ * Lists users (optionally filtered by role), newest first, as safe read-only data.
+ */
+export async function listUsers(rawRole: unknown): Promise<AdminUsersListResult> {
+  const role = parseRoleQuery(rawRole);
+  const filter = role === undefined ? {} : { role };
+
+  const [users, total] = await Promise.all([
+    UserModel.find(filter)
+      .select('name email image role phone district address farmName isVerified createdAt')
+      .sort({ createdAt: -1, _id: -1 })
+      .lean(),
+    UserModel.countDocuments(filter),
+  ]);
+
+  return {
+    users: users.map(toAdminUserListItem),
+    total,
   };
 }
 

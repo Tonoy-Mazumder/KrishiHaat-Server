@@ -1,5 +1,9 @@
 import type { NextFunction, Request, Response } from 'express';
-import { AppHttpError, verifyOperatorVerification } from './admin.service.js';
+import {
+  AppHttpError,
+  listUsers,
+  verifyOperatorVerification,
+} from './admin.service.js';
 
 function handleControllerError(
   error: unknown,
@@ -14,6 +18,27 @@ function handleControllerError(
     return;
   }
   next(error);
+}
+
+/**
+ * GET /api/admin/users
+ * Lists all users or users filtered by role with safe fields only.
+ */
+export async function listUsersController(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const result = await listUsers(req.query['role']);
+
+    res.status(200).json({
+      success: true,
+      data: result,
+    });
+  } catch (error) {
+    handleControllerError(error, res, next);
+  }
 }
 
 /**
