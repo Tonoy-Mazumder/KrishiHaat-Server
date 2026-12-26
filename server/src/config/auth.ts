@@ -18,6 +18,11 @@ const roles = {
   admin: adminAc,
 };
 
+// Better Auth's Admin Plugin marks `role` as input:false, so the public
+// Account Type field cannot be sent in /sign-up/email. Hold it per request
+// until the user.create.before hook coerces and saves it on the server.
+const requestedRegistrationRoles = new WeakMap<object, unknown>();
+
 function resolveRegistrationRole(rawRole: unknown): 'user' | 'operator' {
   // Public registration only allows 'user' or 'operator'; anything else (including 'admin') becomes 'user'.
   if (rawRole === 'operator') {
@@ -93,6 +98,12 @@ function buildAuthInstance() {
         }
 
         const body = ctx.body as Record<string, unknown> | undefined;
+
+        if (body && 'role' in body) {
+          requestedRegistrationRoles.set(ctx.context, body['role']);
+          delete body['role'];
+        }
+
         const password = body?.['password'];
 
         if (typeof password !== 'string') {
@@ -145,6 +156,18 @@ function buildAuthInstance() {
               }
             }
 
+            // Operators must provide a Farm / Group Name at registration (00 L242).
+            let validatedFarmName: string | undefined;
+            if (safeRole === 'operator' && ctx?.path === '/sign-up/email') {
+              const rawFarmName = userRecord['farmName'];
+              if (typeof rawFarmName !== 'string' || rawFarmName.trim() === '') {
+                throw new APIError('BAD_REQUEST', {
+                  message: 'Farm / Group Name is required for operator registration.',
+                });
+              }
+              validatedFarmName = rawFarmName.trim();
+            }
+
             return {
               data: {
                 ...user,
@@ -154,6 +177,9 @@ function buildAuthInstance() {
                   ? { district: validatedDistrict }
                   : {}),
                 ...(normalizedPhone !== undefined ? { phone: normalizedPhone } : {}),
+                ...(validatedFarmName !== undefined
+                  ? { farmName: validatedFarmName }
+                  : {}),
               },
             };
           },
