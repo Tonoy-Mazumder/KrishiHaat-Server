@@ -8,6 +8,7 @@ import express, {
 } from 'express';
 import type { AppAuth } from './config/auth.js';
 import { env } from './config/env.js';
+import { adminRouter } from './modules/admin/admin.route.js';
 import { userRouter } from './modules/user/user.route.js';
 
 export function createApp(auth: AppAuth): Express {
@@ -33,9 +34,19 @@ export function createApp(auth: AppAuth): Express {
   });
 
   app.use('/api/users', userRouter);
+  app.use('/api/admin', adminRouter);
 
   app.use(
     (err: unknown, _req: Request, res: Response, _next: NextFunction): void => {
+      // express.json() rejects non-object/array JSON before any route runs.
+      if (err instanceof SyntaxError && 'status' in err && err.status === 400) {
+        res.status(400).json({
+          success: false,
+          message: 'Invalid JSON request body.',
+        });
+        return;
+      }
+
       console.error('Unhandled server error:', err);
       res.status(500).json({
         success: false,

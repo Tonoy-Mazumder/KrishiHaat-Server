@@ -122,9 +122,12 @@ function buildAuthInstance() {
       user: {
         create: {
           before: async (user, ctx) => {
-            const body = ctx?.body as Record<string, unknown> | undefined;
+            // The before hook removed `role` from ctx.body to satisfy the Admin
+            // Plugin's input:false rule, so read the held value from the WeakMap.
             const requestedRole =
-              ctx?.path === '/sign-up/email' ? body?.['role'] : undefined;
+              ctx?.path === '/sign-up/email' && ctx.context
+                ? requestedRegistrationRoles.get(ctx.context)
+                : undefined;
 
             const safeRole = resolveRegistrationRole(requestedRole);
             const userRecord = user as Record<string, unknown>;
