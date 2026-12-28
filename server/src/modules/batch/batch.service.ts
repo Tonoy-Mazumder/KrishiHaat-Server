@@ -26,7 +26,9 @@ const ALLOWED_SORT_VALUES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Mutable fields on the general batch update path. Everything else is immutable.
+ * Mutable fields on the general batch update path. Everything else is immutable —
+ * in particular `totalKg` (approved Option A inventory policy) and `availableKg`
+ * (changed only by validated payment deduction).
  */
 const MUTABLE_BATCH_FIELDS: ReadonlySet<string> = new Set([
   'title',
@@ -34,7 +36,6 @@ const MUTABLE_BATCH_FIELDS: ReadonlySet<string> = new Set([
   'image',
   'district',
   'harvestDate',
-  'totalKg',
   'pricePerKg',
   'minOrderKg',
   'deliveryCharge',
@@ -102,17 +103,83 @@ function validateDistrict(value: unknown): string {
   return district;
 }
 
+/**
+ * Strict ISO-8601 date or timestamp string: `YYYY-MM-DD` or
+ * `YYYY-MM-DDTHH:mm(:ss(.sss)?)?(Z|[+-]HH:mm)`. The pattern plus calendar
+ * range checks avoid permissive `Date.parse()` behavior (which would accept
+ * strings like "December 31, 2027" or roll over impossible dates like
+ * "2027-02-30").
+ */
+const ISO_DATE_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:\d{2}))?$/;
+
+function parseIsoDateString(value: string): Date | null {
+  const match = ISO_DATE_PATTERN.exec(value);
+  if (!match) {
+    return null;
+  }
+
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+
+  // Verify the calendar date is real (rejects e.g. 2027-02-30 rollover).
+  const calendar = new Date(0);
+  calendar.setUTCFullYear(year, month - 1, day);
+  calendar.setUTCHours(0, 0, 0, 0);
+  if (
+    calendar.getUTCFullYear() !== year ||
+    calendar.getUTCMonth() !== month - 1 ||
+    calendar.getUTCDate() !== day
+  ) {
+    return null;
+  }
+
+  // When a time component is present, check its ranges and the offset.
+  if (match[4] !== undefined) {
+    const hour = Number(match[4]);
+    const minute = Number(match[5]);
+    const second = match[6] === undefined ? 0 : Number(match[6]);
+    if (hour > 23 || minute > 59 || second > 59) {
+      return null;
+    }
+
+    const offset = match[8];
+    if (offset !== undefined && offset !== 'Z') {
+      const offsetHour = Number(offset.slice(1, 3));
+      const offsetMinute = Number(offset.slice(4, 6));
+      if (offsetHour > 23 || offsetMinute > 59) {
+        return null;
+      }
+    }
+  }
+
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
 function validateFutureDate(value: unknown, fieldName: string): Date {
-  if (!(value instanceof Date) || Number.isNaN(value.getTime())) {
+  let parsed: Date | null = null;
+
+  if (value instanceof Date) {
+    parsed = Number.isNaN(value.getTime()) ? null : new Date(value.getTime());
+  } else if (typeof value === 'string') {
+    const trimmed = value.trim();
+    parsed = trimmed === '' ? null : parseIsoDateString(trimmed);
+  }
+
+  if (parsed === null) {
     throw new AppHttpError(
       400,
       `${fieldName} must be a valid date.`
     );
   }
 
+  // Day-granularity comparison using the server's local calendar day,
+  // unchanged from the previous Date-instance-only implementation.
   const now = new Date();
   now.setHours(0, 0, 0, 0);
-  const input = new Date(value);
+  const input = new Date(parsed.getTime());
   input.setHours(0, 0, 0, 0);
 
   if (input <= now) {
@@ -122,7 +189,7 @@ function validateFutureDate(value: unknown, fieldName: string): Date {
     );
   }
 
-  return value as Date;
+  return parsed;
 }
 
 function validateSort(sort: unknown): string {
@@ -422,11 +489,12 @@ export async function listBatches(
  * Update an operator's own open batch.
  * - Only the owning operator (operatorEmail match) may update.
  * - Only open batches can be updated.
- * - Immutable fields (snapshots, status, availableKg, etc.) are ignored.
- * - totalKg cannot be reduced below availableKg (maintains 0 ≤ availableKg ≤ totalKg).
- *   NOTE: The Order Module does not exist yet, so kg-sold-from-orders cannot be
- *   checked. When orders exist, the service should also verify
- *   `newTotalKg >= kgSoldFromOrders`.
+ * - `totalKg` is immutable after creation; any PATCH containing it is rejected
+ *   with a 400 error (approved Option A inventory policy), even if the value
+ *   matches the stored value.
+ * - Other immutable fields (snapshots, status, availableKg, etc.) are ignored.
+ * - `availableKg` starts equal to `totalKg` and can only decrease through a
+ *   successfully validated payment's atomic conditional deduction.
  */
 export async function updateBatch(
   rawId: string,
@@ -468,7 +536,18 @@ export async function updateBatch(
   const update: Record<string, unknown> = {};
 
   for (const key of Object.keys(updates)) {
-    // Immutable fields cannot be changed through the general update path.
+    // totalKg is fixed at creation (approved Option A). Reject explicitly —
+    // never silently ignore and never allow a same-value bypass. Checking
+    // before any database write also prevents partial updates when totalKg
+    // is combined with another mutable field.
+    if (key === 'totalKg') {
+      throw new AppHttpError(
+        400,
+        'totalKg cannot be changed after batch creation.'
+      );
+    }
+
+    // Other immutable fields cannot be changed through the general update path.
     if (IMMUTABLE_BATCH_FIELDS.has(key)) {
       continue;
     }
@@ -498,18 +577,6 @@ export async function updateBatch(
       update.district = validateDistrict(updates[key]);
     } else if (key === 'harvestDate') {
       update.harvestDate = validateFutureDate(updates[key], 'harvestDate');
-    } else if (key === 'totalKg') {
-      const newTotalKg = validatePositiveNumber(updates[key], 'totalKg');
-
-      // Maintain the 0 ≤ availableKg ≤ totalKg invariant.
-      if (newTotalKg < batch.availableKg) {
-        throw new AppHttpError(
-          400,
-          'totalKg cannot be reduced below availableKg.'
-        );
-      }
-
-      update.totalKg = newTotalKg;
     } else if (key === 'pricePerKg') {
       update.pricePerKg = validateMoney(updates[key], 'pricePerKg');
     } else if (key === 'minOrderKg') {
@@ -518,12 +585,8 @@ export async function updateBatch(
         'minOrderKg'
       );
 
-      // minOrderKg must not exceed totalKg (use the new totalKg if being updated,
-      // otherwise the current totalKg).
-      const effectiveTotalKg: number =
-        update.totalKg !== undefined ? (update.totalKg as number) : batch.totalKg;
-
-      if (newMinOrderKg > effectiveTotalKg) {
+      // minOrderKg must not exceed the batch's fixed totalKg.
+      if (newMinOrderKg > batch.totalKg) {
         throw new AppHttpError(
           400,
           'minOrderKg cannot be greater than totalKg.'

@@ -42,8 +42,11 @@ export interface IBatch {
 /**
  * Fields that clients are not allowed to change through the general update path.
  * Snapshots (cropName, category, operatorName, operatorEmail, farmName) are immutable
- * after creation. `status` has its own transition endpoint. `availableKg` changes
- * only through validated payments (Order/Payment module), not batch edits.
+ * after creation. `totalKg` is immutable after creation (approved inventory policy).
+ * `status` has its own transition endpoint. `availableKg` changes only through a
+ * validated payment's atomic conditional deduction (Order/Payment module), not
+ * batch edits. `totalKg` is rejected explicitly by the service; the other fields
+ * are ignored on the general update path.
  */
 export const IMMUTABLE_BATCH_FIELDS: ReadonlySet<string> = new Set([
   'cropId',
@@ -53,6 +56,7 @@ export const IMMUTABLE_BATCH_FIELDS: ReadonlySet<string> = new Set([
   'operatorEmail',
   'farmName',
   'status',
+  'totalKg',
   'availableKg',
   'createdAt',
 ]);
@@ -115,10 +119,14 @@ const batchSchema = new Schema<IBatch>(
       required: true,
       default: Date.now,
     },
+    // Approved inventory policy (Option A): totalKg is fixed at creation.
+    // Schema immutability is defence-in-depth; the service returns a clear
+    // 400 error when a PATCH includes totalKg.
     totalKg: {
       type: Number,
       required: true,
       min: 0,
+      immutable: true,
     },
     availableKg: {
       type: Number,

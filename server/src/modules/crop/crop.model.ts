@@ -80,6 +80,12 @@ const cropSchema = new Schema<ICrop>(
     collection: 'crops',
     timestamps: true,
     strict: true,
+    // Disable Mongoose's automatic index building for this model. autoIndex
+    // creates `name_1` without the schema's collation, which races with
+    // `ensureCropIndexes()` (drop + recreate with collation) at startup and
+    // throws IndexOptionsConflict. `ensureCropIndexes()` in server.ts is the
+    // single source of truth for crop indexes.
+    autoIndex: false,
   }
 );
 
@@ -102,24 +108,75 @@ export const CropModel: Model<ICrop> =
   (mongoose.models['Crop'] as Model<ICrop> | undefined) ??
   mongoose.model<ICrop>('Crop', cropSchema);
 
+function hasExpectedNameCollation(index: {
+  name?: string;
+  unique?: boolean;
+  collation?: { locale?: string; strength?: number };
+}): boolean {
+  return (
+    index.name === 'name_1' &&
+    index.unique === true &&
+    index.collation?.locale === 'en' &&
+    index.collation?.strength === 2
+  );
+}
+
 /**
  * Ensures the case-insensitive unique index on `name` exists with collation.
  * Called once at server startup (see server.ts). Drops any existing
  * `name_1` index and recreates it with collation `{ locale: 'en', strength: 2 }`
  * so case-only variations are treated as duplicates while original display
  * casing is preserved.
+ *
+ * Robust to races with Mongoose autoIndex: if another process recreates
+ * `name_1` without collation between drop and create, we retry once.
  */
 export async function ensureCropIndexes(): Promise<void> {
-  try {
-    await CropModel.collection.dropIndex('name_1');
-  } catch {
-    // Index may not exist yet — that's fine.
-  }
+  const ensureNameIndex = async (): Promise<void> => {
+    const indexes = (await CropModel.collection.indexes()) as Array<{
+      name?: string;
+      unique?: boolean;
+      collation?: { locale?: string; strength?: number };
+    }>;
+    const existing = indexes.find((index) => index.name === 'name_1');
 
-  await CropModel.collection.createIndex(
-    { name: 1 },
-    { unique: true, collation: { locale: 'en', strength: 2 } }
-  );
+    if (existing && hasExpectedNameCollation(existing)) {
+      return;
+    }
+
+    if (existing) {
+      try {
+        await CropModel.collection.dropIndex('name_1');
+      } catch (error) {
+        const code = (error as { code?: number }).code;
+        const codeName = (error as { codeName?: string }).codeName;
+        if (code !== 27 && codeName !== 'IndexNotFound') {
+          throw error;
+        }
+      }
+    }
+
+    await CropModel.collection.createIndex(
+      { name: 1 },
+      { unique: true, collation: { locale: 'en', strength: 2 } }
+    );
+  };
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await ensureNameIndex();
+      break;
+    } catch (error) {
+      const code = (error as { code?: number }).code;
+      const codeName = (error as { codeName?: string }).codeName;
+      const isConflict =
+        code === 85 || code === 86 || codeName === 'IndexOptionsConflict' || codeName === 'IndexKeySpecsConflict';
+      if (!isConflict || attempt === 1) {
+        throw error;
+      }
+      // Another index builder raced us; re-read and retry once.
+    }
+  }
 
   try {
     await CropModel.collection.createIndex({ isActive: 1 });

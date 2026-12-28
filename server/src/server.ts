@@ -3,6 +3,7 @@ import { createAuth } from './config/auth.js';
 import { connectDatabase, disconnectDatabase } from './config/db.js';
 import { env } from './config/env.js';
 import { ensureCropIndexes } from './modules/crop/crop.model.js';
+import { ensureOrderIndexes } from './modules/order/order.model.js';
 
 async function startServer(): Promise<void> {
   try {
@@ -12,6 +13,7 @@ async function startServer(): Promise<void> {
     // created with the correct collation. This fixes indexes created without
     // collation by Mongoose's autoIndex on first startup.
     await ensureCropIndexes();
+    await ensureOrderIndexes();
 
     const auth = createAuth();
     const app = createApp(auth);

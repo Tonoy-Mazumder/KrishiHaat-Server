@@ -119,7 +119,7 @@ Read this before writing any code. KrishiHaat uses exactly **5 MongoDB collectio
 | district | String | Where it is grown |
 | harvestDate | Date | Expected harvest date; orders close on this date |
 | totalKg | Number | Total kg offered |
-| availableKg | Number | Starts equal to totalKg; drops after each validated payment |
+| availableKg | Number | Starts equal to totalKg; drops only after each validated payment via one atomic conditional update; creating an Order does not reserve or deduct inventory (approved Option A inventory policy) |
 | pricePerKg | Number | Price in BDT |
 | minOrderKg | Number | Smallest order allowed, e.g. 5 |
 | deliveryCharge | Number | Flat delivery charge per order (BDT) |
@@ -199,7 +199,7 @@ Only the operator who owns the batch can change its status.
 - quantityKg must be a whole number, at least minOrderKg and no more than availableKg.
 - totalAmount is always calculated on the server, never taken from the client.
 - availableKg drops only after a validated payment. At 0 the batch shows Sold Out and can’t be ordered.
-- A batch can be edited only while open, and totalKg can’t go below the kg already sold. It can be deleted only if it has no confirmed orders.
+- A batch can be edited only while open, and `totalKg` is immutable after creation (approved Option A inventory policy: any edit containing `totalKg` is rejected; `availableKg` drops only after a validated payment, with no restock or manual adjustment policy defined yet). It can be deleted only if it has no confirmed orders.
 - A crop used by any batch can’t be deleted, only made inactive.
 - Buyers see only their own orders. Operators see only their own batches and those batches’ orders.
 
@@ -292,7 +292,7 @@ One responsive layout with a collapsible sidebar, a top bar (photo, name, role) 
 
 **My Batches actions**
 
-- **Edit:** only while open, pre-filled; totalKg can’t go below kg sold.
+- **Edit:** only while open, pre-filled; `totalKg` is immutable/read-only after creation (approved Option A), and `availableKg` cannot be edited directly.
 - **Delete:** only with no confirmed orders, with a confirmation modal.
 - **Status:** Mark Dispatched, Mark Delivered, Cancel Batch (modal warns paid orders become Refund Pending).
 - **View Orders:** opens the batch’s order list.

@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 
+import { BatchModel } from '../batch/batch.model.js';
 import { AppHttpError } from '../user/user.service.js';
 import { CropModel, type ICrop, type CropCategory } from './crop.model.js';
 
@@ -223,13 +224,8 @@ export async function updateCrop(
 
 /**
  * Delete a crop by ID (Admin only).
- * Rejects if the crop is referenced by any batch.
- *
- * NOTE: The Batch module does not exist yet, so the batch-reference guard
- * cannot be enforced at this time. When `modules/batch` is implemented,
- * add a `BatchModel.exists({ cropId: objectId })` check here and reject
- * deletion with a clear error if any batch references this crop.
- * For now, deletion proceeds without the batch-reference guard.
+ * Rejects if the crop is referenced by any batch — a crop used by any batch
+ * can't be deleted, only made inactive (00 L203; D2 §5.3 delete rules).
  */
 export async function deleteCrop(rawId: string): Promise<void> {
   const objectId = parseObjectId(rawId);
@@ -239,13 +235,15 @@ export async function deleteCrop(rawId: string): Promise<void> {
     throw new AppHttpError(404, 'Crop not found.');
   }
 
-  // Batch-reference guard placeholder (Batch module not yet implemented):
-  // Uncomment and implement when modules/batch exists:
-  //
-  // const batchExists = await BatchModel.exists({ cropId: objectId });
-  // if (batchExists) {
-  //   throw new AppHttpError(409, 'Cannot delete crop: it is referenced by one or more batches.');
-  // }
+  // Batch-reference guard: the Batch module exists, so deletion is rejected
+  // while any batch references this crop.
+  const batchExists = await BatchModel.exists({ cropId: objectId });
+  if (batchExists) {
+    throw new AppHttpError(
+      409,
+      'Cannot delete crop: it is referenced by one or more batches.'
+    );
+  }
 
   await CropModel.findByIdAndDelete(objectId);
 }

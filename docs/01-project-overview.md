@@ -119,7 +119,7 @@ All features below are drawn from the original requirements document.
 
 - Verified Operators create a batch from an active crop with district, harvest date, total kg, price per kg, minimum order, and delivery charge — saved as `status: open` with `availableKg = totalKg`.
 - Batch lifecycle: **Open → Dispatched → Delivered**, with **Cancelled** as an alternative path when a harvest fails. `delivered` and `cancelled` are final.
-- Batches can be edited only while open (and `totalKg` cannot go below the kilograms already sold) and deleted only when they have no confirmed orders.
+- Batches can be edited only while open (`totalKg` is immutable after creation under the approved Option A inventory policy; `availableKg` decreases only through validated payment deduction, and creating an Order does not reserve or deduct inventory) and deleted only when they have no confirmed orders.
 - **Sold Out** state when `availableKg` reaches 0; the batch then cannot be ordered.
 - Cancelling a batch turns its confirmed orders into `cancelled` with `paymentStatus: refund_pending`.
 
@@ -183,7 +183,7 @@ Every transaction is recorded in the `payments` collection (`VALID`, `FAILED`, o
 - Only a verified Operator can create a batch, and only from an active crop.
 - `totalAmount` is always calculated on the server.
 - `availableKg` drops **only after a validated payment**, using one atomic conditional update so it can never go below 0; if the atomic update fails, the order is cancelled with `refund_pending` while the VALID payment record is kept.
-- A batch can be edited only while open; `totalKg` cannot go below the kilograms already sold; a batch can be deleted only if it has no confirmed orders.
+- A batch can be edited only while open; `totalKg` is immutable after creation (any PATCH containing `totalKg` is rejected with 400), and `availableKg` changes only via the documented atomic conditional payment deduction (no restock or manual adjustment policy is defined yet); a batch can be deleted only if it has no confirmed orders.
 - Users are always filtered by the email taken from the JWT — never from the URL or body.
 
 ---
