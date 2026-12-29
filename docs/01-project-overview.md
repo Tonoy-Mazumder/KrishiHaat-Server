@@ -132,7 +132,7 @@ All features below are drawn from the original requirements document.
 
 ### 6.5 Payments — Stripe
 
-**Stripe is the supported payment gateway.** Stripe runs in **test mode** by default; buyers pay the full amount in BDT when pre-ordering. Live Stripe payments are disabled until legitimate merchant eligibility is confirmed.
+**Stripe is the supported payment gateway.** Stripe is **disabled by default**; when enabled with valid test credentials it runs in **test mode**, and buyers pay the full amount in BDT when pre-ordering. Live Stripe payments stay disabled until legitimate merchant eligibility is confirmed (`PAYMENT_STRIPE_ELIGIBILITY_CONFIRMED=true`).
 
 Payment lifecycle:
 

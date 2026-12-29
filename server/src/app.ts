@@ -13,6 +13,7 @@ import { aiRouter } from './modules/ai/ai.route.js';
 import { batchRouter } from './modules/batch/batch.route.js';
 import { cropRouter } from './modules/crop/crop.route.js';
 import { orderRouter } from './modules/order/order.route.js';
+import { paymentRouter } from './modules/payment/payment.route.js';
 import { userRouter } from './modules/user/user.route.js';
 
 export function createApp(auth: AppAuth): Express {
@@ -42,6 +43,7 @@ export function createApp(auth: AppAuth): Express {
   app.use('/api/crops', cropRouter);
   app.use('/api/batches', batchRouter);
   app.use('/api/orders', orderRouter);
+  app.use('/api/payment', paymentRouter);
   app.use('/api/ai', aiRouter);
 
   app.use(

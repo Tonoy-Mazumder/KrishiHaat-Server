@@ -13,9 +13,24 @@ export interface EnvConfig {
   googleClientSecret: string;
   jwtSecret: string;
   geminiApiKey: string;
+  // Payment configuration (D25 / API-05): all Stripe values are optional so
+  // startup succeeds with payments disabled; the payment service enforces the
+  // mode-specific gate and returns 503 when configuration is incomplete.
+  paymentGateway: string;
+  paymentStripeEnabled: boolean;
+  paymentStripeTestMode: boolean;
+  paymentStripeEligibilityConfirmed: boolean;
+  paymentPendingTtlMinutes: number;
+  paymentInitRateLimitMax: number;
+  stripeSecretKey?: string | undefined;
+  stripeWebhookSecret?: string | undefined;
+  serverPublicUrl?: string | undefined;
+  frontendUrl?: string | undefined;
 }
 
 const MIN_SECRET_LENGTH = 32;
+const DEFAULT_PAYMENT_PENDING_TTL_MINUTES = 30;
+const DEFAULT_PAYMENT_INIT_RATE_LIMIT_MAX = 10;
 
 function parsePort(rawPort: string | undefined): number {
   if (!rawPort || rawPort.trim() === '') {
@@ -121,6 +136,51 @@ function parseRequiredString(name: string, rawValue: string | undefined): string
   return rawValue.trim();
 }
 
+/**
+ * Optional boolean flag with a fail-closed default: only the exact strings
+ * "true" and "false" are accepted; anything else uses the default.
+ */
+function parseOptionalBoolean(
+  rawValue: string | undefined,
+  defaultValue: boolean
+): boolean {
+  if (rawValue === undefined || rawValue.trim() === '') {
+    return defaultValue;
+  }
+
+  const normalized = rawValue.trim().toLowerCase();
+  if (normalized === 'true') {
+    return true;
+  }
+  if (normalized === 'false') {
+    return false;
+  }
+
+  return defaultValue;
+}
+
+/** Optional positive integer with a documented default (D24 / API-03). */
+function parseOptionalPositiveInteger(
+  rawValue: string | undefined,
+  defaultValue: number
+): number {
+  if (rawValue === undefined || rawValue.trim() === '') {
+    return defaultValue;
+  }
+
+  const parsed = Number(rawValue.trim());
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : defaultValue;
+}
+
+/** Optional server-only value; never throws on missing optional config. */
+function parseOptionalString(rawValue: string | undefined): string | undefined {
+  if (rawValue === undefined || rawValue.trim() === '') {
+    return undefined;
+  }
+
+  return rawValue.trim();
+}
+
 function collectError(errors: string[], fn: () => void): void {
   try {
     fn();
@@ -142,6 +202,32 @@ function loadEnv(): EnvConfig {
   let googleClientSecret = '';
   let jwtSecret = '';
   let geminiApiKey = '';
+
+  const paymentGateway = parseOptionalString(process.env.PAYMENT_GATEWAY) ?? 'stripe';
+  const paymentStripeEnabled = parseOptionalBoolean(
+    process.env.PAYMENT_STRIPE_ENABLED,
+    false
+  );
+  const paymentStripeTestMode = parseOptionalBoolean(
+    process.env.PAYMENT_STRIPE_TEST_MODE,
+    false
+  );
+  const paymentStripeEligibilityConfirmed = parseOptionalBoolean(
+    process.env.PAYMENT_STRIPE_ELIGIBILITY_CONFIRMED,
+    false
+  );
+  const paymentPendingTtlMinutes = parseOptionalPositiveInteger(
+    process.env.PAYMENT_PENDING_TTL_MINUTES,
+    DEFAULT_PAYMENT_PENDING_TTL_MINUTES
+  );
+  const paymentInitRateLimitMax = parseOptionalPositiveInteger(
+    process.env.PAYMENT_INIT_RATE_LIMIT_MAX,
+    DEFAULT_PAYMENT_INIT_RATE_LIMIT_MAX
+  );
+  const stripeSecretKey = parseOptionalString(process.env.STRIPE_SECRET_KEY);
+  const stripeWebhookSecret = parseOptionalString(process.env.STRIPE_WEBHOOK_SECRET);
+  const serverPublicUrl = parseOptionalString(process.env.SERVER_PUBLIC_URL);
+  const frontendUrl = parseOptionalString(process.env.FRONTEND_URL);
 
   collectError(errors, () => {
     port = parsePort(process.env.PORT);
@@ -189,6 +275,16 @@ function loadEnv(): EnvConfig {
     googleClientSecret,
     jwtSecret,
     geminiApiKey,
+    paymentGateway,
+    paymentStripeEnabled,
+    paymentStripeTestMode,
+    paymentStripeEligibilityConfirmed,
+    paymentPendingTtlMinutes,
+    paymentInitRateLimitMax,
+    stripeSecretKey,
+    stripeWebhookSecret,
+    serverPublicUrl,
+    frontendUrl,
   };
 }
 
