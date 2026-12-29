@@ -14,6 +14,7 @@ import { batchRouter } from './modules/batch/batch.route.js';
 import { cropRouter } from './modules/crop/crop.route.js';
 import { orderRouter } from './modules/order/order.route.js';
 import { paymentRouter } from './modules/payment/payment.route.js';
+import { processStripeWebhook } from './modules/payment/payment.service.js';
 import { userRouter } from './modules/user/user.route.js';
 
 export function createApp(auth: AppAuth): Express {
@@ -26,8 +27,18 @@ export function createApp(auth: AppAuth): Express {
     })
   );
 
-  // Mount Better Auth before express.json() so it can read the raw request stream
+  // Mount Better Auth before any body parsing so it can read the raw request stream
   app.all('/api/auth/*splat', toNodeHandler(auth));
+
+  // Stripe webhook: mounted BEFORE express.json() so the raw request body is
+  // available for signature verification. express.raw() is the documented
+  // Express middleware for this purpose (Step 12.4.2 / docs/03 §8.3, §8.5).
+  // The route is public (no JWT) — Stripe authenticates via signature.
+  app.post(
+    '/api/payments/webhooks/stripe',
+    express.raw({ type: 'application/json', limit: '1mb' }),
+    processStripeWebhook
+  );
 
   app.use(express.json());
 

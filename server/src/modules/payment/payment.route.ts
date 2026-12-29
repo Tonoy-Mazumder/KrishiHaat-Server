@@ -1,6 +1,6 @@
 import { Router } from 'express';
-import { verifyToken, verifyUser } from '../../middlewares/auth.middleware.js';
 import { initPaymentController } from './payment.controller.js';
+import { verifyToken, verifyUser } from '../../middlewares/auth.middleware.js';
 
 export const paymentRouter: Router = Router();
 
