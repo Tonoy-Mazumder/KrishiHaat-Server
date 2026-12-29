@@ -9,7 +9,7 @@
 
 KrishiHaat is a full-stack, role-based **farm-to-home harvest pre-order platform** built for the Bangladeshi agricultural market. On this platform, verified farmer groups (Operators) publish an upcoming harvest as a **Harvest Batch** — for example, *"Rajshahi Himsagar Mango, 2,000 kg, harvest on 10 June, BDT 120/kg"* — before the crop is actually picked. City buyers browse these open batches, pre-order the number of kilograms they want, and pay online. When the harvest is ready, the Operator dispatches the orders and the buyers receive fresh produce directly from the source.
 
-The platform brings together three participant roles — **User (Buyer)**, **Operator**, and **Admin** — each with a dedicated dashboard and a strictly defined set of permissions. It also includes an **AI assistant powered by Google Gemini** that helps buyers and operators inside the application, and it supports **SSLCommerz and Stripe as payment gateway options** for online payments.
+The platform brings together three participant roles — **User (Buyer)**, **Operator**, and **Admin** — each with a dedicated dashboard and a strictly defined set of permissions. It also includes an **AI assistant powered by Google Gemini** that helps buyers and operators inside the application, and it supports **Stripe as the primary payment gateway** for online payments. SSLCommerz (sandbox) is the requirements-specified option but is outside the current Stripe-only implementation scope.
 
 KrishiHaat is delivered as a production-ready web application with a Next.js frontend, a modular Express API server, and a MongoDB database.
 
@@ -36,7 +36,7 @@ Neither party benefits: the farmer has no visibility of real demand before harve
 1. **Connect farmer groups directly with city buyers** — remove the 3–4 middlemen between the farm and the consumer.
 2. **Enable demand-driven pre-ordering** — let farmers sell an upcoming harvest before it is picked, so they know demand and receive payment ahead of harvest.
 3. **Guarantee fair pricing and traceability** — buyers see the farm, district, harvest date, and price per kilogram for every batch.
-4. **Provide secure online payments** — support **SSLCommerz** and **Stripe** as payment gateway options, with every transaction validated on the server before an order is confirmed.
+4. **Provide secure online payments** — support **Stripe** as the selected payment gateway (production disabled until merchant eligibility is confirmed; SSLCommerz sandbox is requirements-specified but outside the current Stripe-only scope), with every transaction validated on the server before an order is confirmed.
 5. **Enforce verified participation** — only Admin-verified Operators may create harvest batches, and only an Admin may manage the crop master data.
 6. **Prevent overselling** — the available kilograms of a batch must never drop below zero, even under concurrent payments.
 7. **Deliver actionable analytics** — Operator and Admin dashboards present statistics computed with MongoDB aggregation.
@@ -90,7 +90,7 @@ KrishiHaat is a **role-based** platform. Every account carries exactly one role:
 
 | Role | What they do |
 | --- | --- |
-| **User (Buyer)** | Browses batches, places pre-orders, pays with SSLCommerz or Stripe, tracks orders, sees payment history, uses the AI feature. |
+| **User (Buyer)** | Browses batches, places pre-orders, pays with Stripe (when enabled and eligible), tracks orders, sees payment history, uses the AI feature. |
 | **Operator (Farmer group)** | Gets verified, creates and manages harvest batches, sees the buyer list for each batch, updates batch status, cancels a failed batch. |
 | **Admin** | Manages crops (CRUD), verifies operators, manages users, monitors all batches and transactions, sees platform analytics. |
 
@@ -130,16 +130,16 @@ All features below are drawn from the original requirements document.
 - The **server always recalculates the total amount** — never trusting a client-sent value — and creates a `pending`/`unpaid` order with a unique `tranId` before starting payment.
 - After a validated payment, the order becomes `confirmed`/`paid` and the batch's `availableKg` drops; when nothing is left, the batch shows **Sold Out**.
 
-### 6.5 Payments — SSLCommerz and Stripe
+### 6.5 Payments — Stripe
 
-**Both SSLCommerz and Stripe are supported as payment gateway options.** SSLCommerz is used in **sandbox mode** as specified in the requirements; buyers pay the full amount in BDT when pre-ordering.
+**Stripe is the supported payment gateway.** Stripe runs in **test mode** by default; buyers pay the full amount in BDT when pre-ordering. Live Stripe payments are disabled until legitimate merchant eligibility is confirmed.
 
-Payment lifecycle (same rules apply to either gateway):
+Payment lifecycle:
 
 1. The client calls a protected API (e.g. `POST /api/orders` or `POST /api/payment/init`).
-2. The server validates the rules, calculates `totalAmount`, saves a pending/unpaid order with a unique `tranId`, and initiates the payment with the selected gateway.
-3. The client is redirected to the gateway's payment page (`GatewayPageURL` for SSLCommerz).
-4. **Success:** the server validates the transaction (SSLCommerz Validation API with `val_id`, amount and `tran_id` checks). Only if VALID: the order becomes confirmed/paid, a `VALID` payment record is saved, `availableKg` is reduced, and the buyer lands on `/payment/success`.
+2. The server validates the rules, calculates `totalAmount`, saves a pending/unpaid order with a unique `tranId`, and initiates Stripe Checkout when enabled and eligible.
+3. The client is redirected to Stripe-hosted Checkout.
+4. **Success:** the Stripe webhook verifies against the **raw request body** (amount, `BDT` currency, `tran_id`/`orderId` metadata). Only if VALID: the order becomes confirmed/paid, a `VALID` payment record is saved, `availableKg` is reduced, and the buyer lands on `/payment/success`.
 5. **Fail / cancel:** the order becomes failed, a `FAILED` or `CANCELLED` payment record is saved, and the buyer is redirected to `/payment/fail` or `/payment/cancel`.
 
 Every transaction is recorded in the `payments` collection (`VALID`, `FAILED`, or `CANCELLED`) for history and analytics. Amounts sent by the client are never trusted.
@@ -196,10 +196,10 @@ Every transaction is recorded in the `payments` collection (`VALID`, `FAILED`, o
 | **Auth** | BetterAuth, MongoDB Adapter, JWT with role-based auth (`verifyToken`, `verifyUser`, `verifyOperator`, `verifyAdmin`) |
 | **Backend** | Node.js, Express.js (modular — feature-based modules: `modules/crop`, `modules/batch`, `modules/order`, `modules/payment`, `modules/ai`, each with its own route, controller, service, and Mongoose model) |
 | **Database** | MongoDB with Mongoose — 5 collections (`users`, `crops`, `batches`, `orders`, `payments`), plus BetterAuth's automatic `user`, `session`, `account`, and `verification` collections |
-| **Payment** | **SSLCommerz (sandbox)** and **Stripe** — both supported as payment gateway options |
+| **Payment** | **Stripe** (primary; production disabled until merchant eligibility is confirmed) — SSLCommerz (sandbox) is requirements-specified but outside the current scope |
 | **AI** | Google Gemini API (key stored server-side only, in the Express `.env`) |
 | **Image hosting** | ImgBB or any image host for profile/crop/batch images |
-| **Configuration** | Frontend keys in `.env.local`; MongoDB, BetterAuth, JWT, SSLCommerz, Stripe, and Gemini credentials in server `.env` — never committed |
+| **Configuration** | Frontend keys in `.env.local`; MongoDB, BetterAuth, JWT, Stripe (test/live), and Gemini credentials in server `.env` — never committed |
 
 ---
 
@@ -210,11 +210,11 @@ Every transaction is recorded in the `payments` collection (`VALID`, `FAILED`, o
 - **Public website:** Home (hero, open batches, "How it Works", one custom section), Harvest Batches listing, Batch Details, About / How it works, Login / Register, payment result pages, and a custom 404.
 - **Role-based dashboards:** User, Operator, and Admin dashboards plus the shared Profile page, all route-protected (logged-out users go to `/login`; wrong-role access shows a Forbidden page or the user's own dashboard).
 - **Complete commerce workflow:** crop master data → operator verification → batch creation → pre-order → validated payment → fulfilment (Open → Dispatched → Delivered) or cancellation with refund-pending handling.
-- **Dual payment gateway support:** SSLCommerz (sandbox, as specified in the requirements) **and** Stripe, both validated server-side.
+- **Stripe as the selected gateway** (production activation disabled by default pending legitimate merchant eligibility); SSLCommerz (sandbox) is outside the current scope and not enabled automatically.
 - **AI integration:** at least one Google Gemini feature, server-keyed, with system instructions, real data, and proper UI states.
 - **Challenge features (all 4 required):** server-side search/filter/sort, JWT verification and role middlewares, server-side pagination (9 per page), and atomic no-overselling inventory updates.
 - **Platform quality:** seed data, loading states, toasts, empty states, confirmation modals, responsive design, and a unique visual identity.
-- **Deployment:** production server with no CORS/404/504 errors, stable reloads on every route, trusted origins configured, and SSLCommerz callback URLs pointing at the deployed server.
+- **Deployment:** production server with no CORS/404/504 errors, stable reloads on every route, trusted origins configured, and the Stripe webhook endpoint on the deployed Express server.
 - **Optional features (choose 2–5):** rating and review after delivery, a second Gemini feature or AI image generation, downloadable PDF invoice, Bangla/English toggle, dark/light mode.
 
 ### 8.2 Out of scope / explicit boundaries
@@ -238,7 +238,7 @@ flowchart TB
     U["Users: Buyer, Operator, Admin"] -->|Browser| C["Next.js client (App Router)<br/>Public pages + role dashboards"]
     C -->|REST API + JWT Bearer| S["Express API server<br/>modules: crop · batch · order · payment · ai<br/>route → controller → service → model"]
     S --> M[("MongoDB<br/>users · crops · batches · orders · payments<br/>+ BetterAuth collections")]
-    S --> P["Payment gateways<br/>SSLCommerz (sandbox) / Stripe"]
+    S --> P["Payment gateway<br/>Stripe Checkout (gated, disabled by default)"]
     S --> G["Google Gemini API<br/>(key kept server-side)"]
     S --> B["BetterAuth<br/>(MongoDB adapter, Google login)"]
     P -->|Redirect + server callbacks| C
@@ -252,7 +252,7 @@ flowchart TB
 | **Express API server** | Feature-based modules (`modules/crop`, `modules/batch`, `modules/order`, `modules/payment`, `modules/ai`), each with its own route, controller, service, and Mongoose model; enforces JWT role middlewares and all business rules. |
 | **MongoDB** | Exactly **5 domain collections** — `users`, `crops`, `batches`, `orders`, `payments` — plus BetterAuth's automatic `user`, `session`, `account`, and `verification` collections (not counted among the 5). Aggregation pipelines power dashboard statistics. |
 | **BetterAuth + JWT** | Registration/login (email/password and Google), role storage with `additionalFields`, and JWT verification/role middlewares (401 for bad tokens, 403 for wrong roles). |
-| **Payment gateways** | SSLCommerz (sandbox) and Stripe as supported payment options; gateway redirects, server-side validation, and transaction records (`VALID`/`FAILED`/`CANCELLED`). |
+| **Payment** | Stripe (primary; production disabled until merchant eligibility is confirmed) — SSLCommerz (sandbox) is requirements-specified but outside the current scope |
 | **Google Gemini** | In-app AI assistance behind `POST /api/ai/...`, with system instructions and real database data; the key never reaches the client. |
 
 ### 9.2 Core workflow
@@ -261,7 +261,7 @@ flowchart TB
 2. The **Admin** creates the Crop list (master data), e.g. Himsagar Mango, Lychee, Chinigura Rice, Sundarbans Honey.
 3. The **Admin verifies** the operator (`isVerified: true`). Only verified operators can post batches.
 4. A verified **Operator creates a Harvest Batch** for one crop with district, harvest date, total kg, price per kg, minimum order, and delivery charge — saved as `open` with `availableKg = totalKg`.
-5. **Buyers browse open batches**, open the details page, pre-order N kg, and pay with SSLCommerz or Stripe.
+5. **Buyers browse open batches**, open the details page, pre-order N kg, and initiate payment with Stripe Checkout (which must be configured/enabled; there is no automatic fallback — init returns `503` when unavailable).
 6. After a **validated payment**, the order is confirmed and the batch's available kg goes down (atomic decrement — never below 0). When nothing is left, the batch shows **Sold Out**.
 7. The **Operator moves the batch** Open → Dispatched → Delivered, and all of its orders follow. If the harvest fails (flood, storm), the Operator cancels the batch and all its paid orders become **Refund Pending**.
 8. **Operator and Admin dashboards** show statistics built with MongoDB aggregation.
@@ -274,7 +274,7 @@ flowchart TB
 | `crops` | Admin (full CRUD) | Master list of crops that batches are created from. |
 | `batches` | Verified Operator | One upcoming harvest of one crop, with kg capacity and price. |
 | `orders` | User; status follows the batch | A buyer's pre-order of N kg from one batch. |
-| `payments` | Payment flow (SSLCommerz / Stripe) | Every transaction record (valid, failed, or cancelled). |
+| `payments` | Payment flow (Stripe; SSLCommerz historical only) | Every transaction record (valid, failed, or cancelled). |
 
 **Relationships:** one crop has many batches → one batch has many orders → one order has one or more payment records; one operator has many batches; one buyer has many orders.
 
