@@ -4,6 +4,7 @@ import { connectDatabase, disconnectDatabase } from './config/db.js';
 import { env } from './config/env.js';
 import { ensureCropIndexes } from './modules/crop/crop.model.js';
 import { ensureOrderIndexes } from './modules/order/order.model.js';
+import { ensurePaymentIndexes } from './modules/payment/payment.model.js';
 
 async function startServer(): Promise<void> {
   try {
@@ -14,6 +15,7 @@ async function startServer(): Promise<void> {
     // collation by Mongoose's autoIndex on first startup.
     await ensureCropIndexes();
     await ensureOrderIndexes();
+    await ensurePaymentIndexes();
 
     const auth = createAuth();
     const app = createApp(auth);
