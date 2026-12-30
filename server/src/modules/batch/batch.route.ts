@@ -6,6 +6,11 @@ import {
   listBatchesController,
   updateBatchController,
 } from './batch.controller.js';
+import {
+  getBatchOrdersController,
+  deleteBatchController,
+  updateBatchStatusController,
+} from './batch.extensions.controller.js';
 
 export const batchRouter: Router = Router();
 
@@ -32,3 +37,36 @@ batchRouter.post('/', verifyToken, verifyOperator, createBatchController);
  * Updates an operator's own open batch.
  */
 batchRouter.patch('/:id', verifyToken, verifyOperator, updateBatchController);
+
+/**
+ * GET /api/batches/:id/orders — Verified operator (owner) only
+ * Returns orders associated with a batch.
+ */
+batchRouter.get(
+  '/:id/orders',
+  verifyToken,
+  verifyOperator,
+  getBatchOrdersController
+);
+
+/**
+ * DELETE /api/batches/:id — Verified operator (owner) only
+ * Deletes a batch (rejected if confirmed/active orders exist).
+ */
+batchRouter.delete(
+  '/:id',
+  verifyToken,
+  verifyOperator,
+  deleteBatchController
+);
+
+/**
+ * PATCH /api/batches/:id/status — Verified operator (owner) only
+ * Updates batch status with associated order transitions.
+ */
+batchRouter.patch(
+  '/:id/status',
+  verifyToken,
+  verifyOperator,
+  updateBatchStatusController
+);

@@ -1,10 +1,6 @@
 import mongoose, { Schema, type Model } from 'mongoose';
-
 import { CROP_CATEGORIES, type CropCategory } from '../crop/crop.model.js';
 
-/**
- * Allowed batch statuses (Req — D2 database design, §3.3).
- */
 export type BatchStatus = 'open' | 'dispatched' | 'delivered' | 'cancelled';
 
 export const BATCH_STATUSES: BatchStatus[] = [
@@ -14,9 +10,6 @@ export const BATCH_STATUSES: BatchStatus[] = [
   'cancelled',
 ];
 
-/**
- * TypeScript representation of a batch document (Req — D2 §3.3).
- */
 export interface IBatch {
   _id: mongoose.Types.ObjectId | string;
   cropId: mongoose.Types.ObjectId;
@@ -39,15 +32,6 @@ export interface IBatch {
   createdAt: Date;
 }
 
-/**
- * Fields that clients are not allowed to change through the general update path.
- * Snapshots (cropName, category, operatorName, operatorEmail, farmName) are immutable
- * after creation. `totalKg` is immutable after creation (approved inventory policy).
- * `status` has its own transition endpoint. `availableKg` changes only through a
- * validated payment's atomic conditional deduction (Order/Payment module), not
- * batch edits. `totalKg` is rejected explicitly by the service; the other fields
- * are ignored on the general update path.
- */
 export const IMMUTABLE_BATCH_FIELDS: ReadonlySet<string> = new Set([
   'cropId',
   'cropName',
@@ -55,77 +39,79 @@ export const IMMUTABLE_BATCH_FIELDS: ReadonlySet<string> = new Set([
   'operatorName',
   'operatorEmail',
   'farmName',
-  'status',
-  'totalKg',
-  'availableKg',
   'createdAt',
+  'status',
+  'availableKg',
 ]);
 
-function isValidHttpUrl(value: string): boolean {
+export function isValidHttpUrl(string: string): boolean {
   try {
-    const parsed = new URL(value);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    const url = new URL(string);
+    return url.protocol === 'http:' || url.protocol === 'https:';
   } catch {
     return false;
   }
 }
 
-function hasAtMostTwoDecimals(value: number): boolean {
-  const multiplied = value * 100;
-  return Number.isInteger(multiplied) || Math.abs(multiplied - Math.round(multiplied)) < 1e-9;
+export function hasAtMostTwoDecimals(value: number): boolean {
+  return Math.round(value * 100) / 100 === value;
 }
 
 const batchSchema = new Schema<IBatch>(
   {
     cropId: {
       type: Schema.Types.ObjectId,
-      required: true,
       ref: 'Crop',
+      required: true,
+      immutable: true,
     },
     cropName: {
       type: String,
       required: true,
       trim: true,
+      immutable: true,
     },
     category: {
       type: String,
       required: true,
       enum: CROP_CATEGORIES,
+      immutable: true,
     },
     title: {
       type: String,
       required: true,
       trim: true,
+      minlength: 3,
+      maxlength: 120,
     },
     description: {
       type: String,
       required: true,
       trim: true,
+      maxlength: 1000,
     },
     image: {
       type: String,
       required: true,
+      trim: true,
+      validate: {
+        validator: isValidHttpUrl,
+        message: 'Batch image must be a valid HTTP or HTTPS URL.',
+      },
     },
     district: {
       type: String,
       required: true,
+      trim: true,
     },
     harvestDate: {
       type: Date,
       required: true,
     },
-    createdAt: {
-      type: Date,
-      required: true,
-      default: Date.now,
-    },
-    // Approved inventory policy (Option A): totalKg is fixed at creation.
-    // Schema immutability is defence-in-depth; the service returns a clear
-    // 400 error when a PATCH includes totalKg.
     totalKg: {
       type: Number,
       required: true,
-      min: 0,
+      min: 1,
       immutable: true,
     },
     availableKg: {
@@ -136,17 +122,25 @@ const batchSchema = new Schema<IBatch>(
     pricePerKg: {
       type: Number,
       required: true,
-      min: 0,
+      min: 0.01,
+      validate: {
+        validator: hasAtMostTwoDecimals,
+        message: 'Price per kg can have at most 2 decimal places.',
+      },
     },
     minOrderKg: {
       type: Number,
       required: true,
-      min: 0,
+      min: 1,
     },
     deliveryCharge: {
       type: Number,
       required: true,
       min: 0,
+      validate: {
+        validator: hasAtMostTwoDecimals,
+        message: 'Delivery charge can have at most 2 decimal places.',
+      },
     },
     status: {
       type: String,
@@ -158,41 +152,33 @@ const batchSchema = new Schema<IBatch>(
       type: String,
       required: true,
       trim: true,
+      immutable: true,
     },
     operatorEmail: {
       type: String,
       required: true,
-      lowercase: true,
       trim: true,
+      lowercase: true,
+      immutable: true,
     },
     farmName: {
       type: String,
       required: true,
       trim: true,
+      immutable: true,
     },
   },
   {
-    collection: 'batches',
-    strict: true,
+    timestamps: { createdAt: true, updatedAt: false },
+    versionKey: false,
   }
 );
 
-/**
- * Index on `operatorEmail` for efficient ownership lookups (operator → batches).
- * Proposed — D2 database design, §3.3 notes this index as Proposed.
- */
-batchSchema.index({ operatorEmail: 1 });
-
-/**
- * Index on `status` for efficient public listing queries (open batches).
- */
 batchSchema.index({ status: 1 });
+batchSchema.index({ district: 1 });
+batchSchema.index({ category: 1 });
+batchSchema.index({ operatorEmail: 1 });
+batchSchema.index({ harvestDate: 1 });
 
 export const BatchModel: Model<IBatch> =
-  (mongoose.models['Batch'] as Model<IBatch> | undefined) ??
-  mongoose.model<IBatch>('Batch', batchSchema);
-
-export {
-  isValidHttpUrl,
-  hasAtMostTwoDecimals,
-};
+  mongoose.models.Batch || mongoose.model<IBatch>('Batch', batchSchema);

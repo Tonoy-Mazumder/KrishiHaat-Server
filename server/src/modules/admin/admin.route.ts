@@ -7,6 +7,10 @@ import {
   reconcileRefundController,
   verifyOperatorController,
 } from './admin.controller.js';
+import {
+  listAdminBatchesController,
+  getAdminStatsController,
+} from './admin.extensions.controller.js';
 
 export const adminRouter: Router = Router();
 
@@ -20,6 +24,10 @@ adminRouter.patch(
 );
 
 adminRouter.get('/payments', verifyToken, verifyAdmin, listAdminPaymentsController);
+
+adminRouter.get('/batches', verifyToken, verifyAdmin, listAdminBatchesController);
+
+adminRouter.get('/stats', verifyToken, verifyAdmin, getAdminStatsController);
 
 adminRouter.post(
   '/payments/:paymentId/refunds',
