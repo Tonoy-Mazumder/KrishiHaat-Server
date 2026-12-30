@@ -799,17 +799,24 @@ export async function processStripeWebhook(
           const metadata = pi.metadata as Record<string, string>;
 
           // Identify the Order using metadata from payment_intent_data.metadata
-          const orderId = metadata?.orderId ? new mongoose.Types.ObjectId(metadata.orderId) : null;
-          const buyerEmail = metadata?.buyerEmail || '';
+          const metadataBuyerEmail = metadata?.buyerEmail || '';
+          const orderIdValue = metadata.orderId;
+          const orderIdPattern = /^[0-9a-fA-F]{24}$/;
+          if (!orderIdValue || !orderIdPattern.test(orderIdValue)) {
+            // Invalid order ID format; acknowledge and ignore
+            acknowledged = true;
+            return;
+          }
+          const orderId = new mongoose.Types.ObjectId(orderIdValue);
 
-          if (!orderId || !buyerEmail) {
+          if (!metadataBuyerEmail) {
             // Cannot identify the order; acknowledge and ignore
             acknowledged = true;
             return;
           }
 
           // Load the order scoped by buyer email from metadata
-          const order = await OrderModel.findOne({ _id: orderId, buyerEmail })
+          const order = await OrderModel.findOne({ _id: orderId, buyerEmail: metadataBuyerEmail })
             .session(session)
             .lean();
 
@@ -834,8 +841,8 @@ export async function processStripeWebhook(
             return;
           }
 
-          // Verify tran_id matches
-          if (pi.metadata?.tran_id !== metadata?.tran_id) {
+          // Verify tran_id matches the order's immutable tranId
+          if (pi.metadata?.tran_id !== order.tranId) {
             // tran_id mismatch; acknowledge and ignore
             acknowledged = true;
             return;
