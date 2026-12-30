@@ -94,6 +94,9 @@ type RefundHandler = CreateStripeRefund;
 let stripeRefundHandler: RefundHandler = async () => {
   throw new Error('No Stripe refund mock configured for this test.');
 };
+let stripeRetrieveHandler: (refundId: string) => Promise<any> = async () => {
+  throw new Error('No Stripe retrieve mock configured for this test.');
+};
 const gatewayCalls: Array<{
   params: Parameters<CreateStripeRefund>[0];
   options: Parameters<CreateStripeRefund>[1];
@@ -295,6 +298,7 @@ before(async () => {
     gatewayCalls.push({ params, options });
     return stripeRefundHandler(params, options);
   });
+  app.set('retrieveStripeRefund', (refundId: string) => stripeRetrieveHandler(refundId));
   server = app.listen(0);
   await new Promise<void>((resolveListen) => {
     server.once('listening', () => resolveListen());
@@ -316,6 +320,9 @@ function resetGateway(): void {
   gatewayCalls.length = 0;
   stripeRefundHandler = async () => {
     throw new Error('No Stripe refund mock configured for this test.');
+  };
+  stripeRetrieveHandler = async () => {
+    throw new Error('No Stripe retrieve mock configured for this test.');
   };
 }
 
@@ -1451,5 +1458,230 @@ test('D2: ambiguous webhook settlement still works without redispatch', async ()
   assert.equal((await OrderModel.findById(seeded.orderId).lean())?.paymentStatus, 'refunded');
   const after = (await httpJson('GET', '/api/admin/payments?limit=50', token)).body.data.totalValidRevenue as number;
   assert.equal(Math.round((before - after) * 100), 15000);
+  assert.equal(gatewayCalls.length, 1);
+});
+/* ------------------------------------------------------------------------- */
+/* Step 12.8.2 � Direct retrieval reconciliation                             */
+/* ------------------------------------------------------------------------- */
+
+test('Reconcile: direct retrieval success settles succeeded', async () => {
+  resetGateway();
+  const seeded = await seedValidPayment({ amount: 100 });
+  const token = await signAppJwt(adminEmail);
+  const refundId = uid('re_test');
+
+  stripeRefundHandler = async () => ({ id: refundId, status: 'pending', amount: 10000, currency: 'bdt', metadata: { refundAttemptId: 'attempt_re' } });
+  const initiated = await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds`, token, { amount: 100 });
+  assert.equal(initiated.status, 201);
+  const attemptId = initiated.body.data.refundAttemptId;
+
+  stripeRetrieveHandler = async (id) => ({
+    id,
+    status: 'succeeded',
+    amount: 10000,
+    currency: 'bdt',
+    payment_intent: seeded.paymentIntentId,
+    charge: seeded.chargeId,
+    metadata: { refundAttemptId: attemptId },
+  });
+
+  const res = await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds/${attemptId}/reconcile`, token);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.data.outcome, 'settled');
+  assert.equal(res.body.data.status, 'succeeded');
+
+  const payment = await PaymentModel.findById(seeded.paymentId).lean();
+  assert.equal(payment?.refunds[0]?.status, 'succeeded');
+  assert.equal(payment?.refundAmount, 100);
+  assert.equal((await OrderModel.findById(seeded.orderId).lean())?.paymentStatus, 'refunded');
+  assert.equal(gatewayCalls.length, 1);
+});
+
+test('Reconcile: direct retrieval failed settles failed', async () => {
+  resetGateway();
+  const seeded = await seedValidPayment({ amount: 100 });
+  const token = await signAppJwt(adminEmail);
+  const refundId = uid('re_test');
+
+  stripeRefundHandler = async () => ({ id: refundId, status: 'pending', amount: 10000, currency: 'bdt', metadata: { refundAttemptId: 'attempt_re' } });
+  const initiated = await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds`, token, { amount: 100 });
+  const attemptId = initiated.body.data.refundAttemptId;
+
+  stripeRetrieveHandler = async (id) => ({ id, status: 'failed', amount: 10000, currency: 'bdt', failure_reason: 'insufficient_funds' });
+
+  const res = await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds/${attemptId}/reconcile`, token);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.data.outcome, 'settled');
+  assert.equal(res.body.data.status, 'failed');
+
+  const payment = await PaymentModel.findById(seeded.paymentId).lean();
+  assert.equal(payment?.refunds[0]?.status, 'failed');
+  assert.equal(payment?.refundAmount, 0);
+});
+
+test('Reconcile: pending/requires_action stays processing', async () => {
+  resetGateway();
+  const seeded = await seedValidPayment({ amount: 100 });
+  const token = await signAppJwt(adminEmail);
+  const refundId = uid('re_test');
+
+  stripeRefundHandler = async () => ({ id: refundId, status: 'pending', amount: 10000, currency: 'bdt', metadata: { refundAttemptId: 'attempt_re' } });
+  const initiated = await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds`, token, { amount: 100 });
+  const attemptId = initiated.body.data.refundAttemptId;
+
+  for (const status of ['pending', 'requires_action']) {
+    stripeRetrieveHandler = async (id) => ({ id, status, amount: 10000, currency: 'bdt', payment_intent: seeded.paymentIntentId, charge: seeded.chargeId, metadata: { refundAttemptId: attemptId } });
+    const res = await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds/${attemptId}/reconcile`, token);
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.outcome, 'settled');
+    assert.equal(res.body.data.status, 'processing');
+    const payment = await PaymentModel.findById(seeded.paymentId).lean();
+    assert.equal(payment?.refunds[0]?.status, 'processing');
+  }
+});
+
+test('Reconcile: ownership mismatch stays inconclusive', async () => {
+  resetGateway();
+  const seeded = await seedValidPayment({ amount: 100 });
+  const token = await signAppJwt(adminEmail);
+  const refundId = uid('re_test');
+
+  stripeRefundHandler = async () => ({ id: refundId, status: 'pending', amount: 10000, currency: 'bdt', metadata: { refundAttemptId: 'attempt_re' } });
+  const initiated = await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds`, token, { amount: 100 });
+  const attemptId = initiated.body.data.refundAttemptId;
+
+  stripeRetrieveHandler = async () => ({ id: refundId, status: 'succeeded', amount: 10000, currency: 'bdt', payment_intent: uid('pi_other'), charge: uid('ch_other'), metadata: { refundAttemptId: attemptId } });
+  const res = await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds/${attemptId}/reconcile`, token);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.data.outcome, 'inconclusive');
+  assert.equal(res.body.data.reason, 'ownership_mismatch');
+  const payment = await PaymentModel.findById(seeded.paymentId).lean();
+  assert.equal(payment?.refunds[0]?.status, 'processing');
+});
+
+test('Reconcile: amount mismatch stays inconclusive', async () => {
+  resetGateway();
+  const seeded = await seedValidPayment({ amount: 100 });
+  const token = await signAppJwt(adminEmail);
+  const refundId = uid('re_test');
+
+  stripeRefundHandler = async () => ({ id: refundId, status: 'pending', amount: 10000, currency: 'bdt', metadata: { refundAttemptId: 'attempt_re' } });
+  const initiated = await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds`, token, { amount: 100 });
+  const attemptId = initiated.body.data.refundAttemptId;
+
+  stripeRetrieveHandler = async () => ({ id: refundId, status: 'succeeded', amount: 5000, currency: 'bdt', payment_intent: seeded.paymentIntentId, charge: seeded.chargeId, metadata: { refundAttemptId: attemptId } });
+  const res = await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds/${attemptId}/reconcile`, token);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.data.outcome, 'inconclusive');
+  assert.equal(res.body.data.reason, 'amount_mismatch');
+});
+
+test('Reconcile: currency mismatch stays inconclusive', async () => {
+  resetGateway();
+  const seeded = await seedValidPayment({ amount: 100 });
+  const token = await signAppJwt(adminEmail);
+  const refundId = uid('re_test');
+
+  stripeRefundHandler = async () => ({ id: refundId, status: 'pending', amount: 10000, currency: 'bdt', metadata: { refundAttemptId: 'attempt_re' } });
+  const initiated = await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds`, token, { amount: 100 });
+  const attemptId = initiated.body.data.refundAttemptId;
+
+  stripeRetrieveHandler = async () => ({ id: refundId, status: 'succeeded', amount: 10000, currency: 'usd', payment_intent: seeded.paymentIntentId, charge: seeded.chargeId, metadata: { refundAttemptId: attemptId } });
+  const res = await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds/${attemptId}/reconcile`, token);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.data.outcome, 'inconclusive');
+  assert.equal(res.body.data.reason, 'currency_mismatch');
+});
+
+test('Reconcile: metadata mismatch stays inconclusive', async () => {
+  resetGateway();
+  const seeded = await seedValidPayment({ amount: 100 });
+  const token = await signAppJwt(adminEmail);
+  const refundId = uid('re_test');
+
+  stripeRefundHandler = async () => ({ id: refundId, status: 'pending', amount: 10000, currency: 'bdt', metadata: { refundAttemptId: 'attempt_re' } });
+  const initiated = await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds`, token, { amount: 100 });
+  const attemptId = initiated.body.data.refundAttemptId;
+
+  stripeRetrieveHandler = async () => ({ id: refundId, status: 'succeeded', amount: 10000, currency: 'bdt', payment_intent: seeded.paymentIntentId, charge: seeded.chargeId, metadata: { refundAttemptId: 'other_attempt' } });
+  const res = await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds/${attemptId}/reconcile`, token);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.data.outcome, 'inconclusive');
+  assert.equal(res.body.data.reason, 'metadata_mismatch');
+});
+
+test('Reconcile: missing gatewayRefundId returns inconclusive', async () => {
+  resetGateway();
+  const seeded = await seedValidPayment({ amount: 100, refunds: [makeRefundEntry({ refundAttemptId: 'attempt_no_key', amount: 50, status: 'processing' })] });
+  const token = await signAppJwt(adminEmail);
+
+  const res = await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds/attempt_no_key/reconcile`, token);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.data.outcome, 'inconclusive');
+  assert.equal(res.body.data.reason, 'no_gateway_refund_id');
+  const payment = await PaymentModel.findById(seeded.paymentId).lean();
+  assert.equal(payment?.refunds[0]?.status, 'processing');
+});
+
+test('Reconcile: Stripe retrieval error stays processing', async () => {
+  resetGateway();
+  const seeded = await seedValidPayment({ amount: 100 });
+  const token = await signAppJwt(adminEmail);
+  const refundId = uid('re_test');
+
+  stripeRefundHandler = async () => ({ id: refundId, status: 'pending', amount: 10000, currency: 'bdt', metadata: { refundAttemptId: 'attempt_re' } });
+  const initiated = await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds`, token, { amount: 100 });
+  const attemptId = initiated.body.data.refundAttemptId;
+
+  stripeRetrieveHandler = async () => { throw new Stripe.errors.StripeConnectionError({ message: 'Connection reset' }); };
+  const res = await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds/${attemptId}/reconcile`, token);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.data.outcome, 'inconclusive');
+  assert.equal(res.body.data.reason, 'retrieval_failed');
+  const payment = await PaymentModel.findById(seeded.paymentId).lean();
+  assert.equal(payment?.refunds[0]?.status, 'processing');
+});
+
+test('Reconcile: duplicate reconciliation is idempotent', async () => {
+  resetGateway();
+  const seeded = await seedValidPayment({ amount: 100 });
+  const token = await signAppJwt(adminEmail);
+  const refundId = uid('re_test');
+
+  stripeRefundHandler = async () => ({ id: refundId, status: 'pending', amount: 10000, currency: 'bdt', metadata: { refundAttemptId: 'attempt_re' } });
+  const initiated = await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds`, token, { amount: 100 });
+  const attemptId = initiated.body.data.refundAttemptId;
+
+  stripeRetrieveHandler = async (id) => ({ id, status: 'succeeded', amount: 10000, currency: 'bdt', payment_intent: seeded.paymentIntentId, charge: seeded.chargeId, metadata: { refundAttemptId: attemptId } });
+
+  const first = await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds/${attemptId}/reconcile`, token);
+  assert.equal(first.status, 200);
+  assert.equal(first.body.data.outcome, 'settled');
+
+  const second = await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds/${attemptId}/reconcile`, token);
+  assert.equal(second.status, 200);
+  assert.equal(second.body.data.outcome, 'unchanged');
+  assert.equal(second.body.data.reason, 'already_settled');
+
+  const payment = await PaymentModel.findById(seeded.paymentId).lean();
+  assert.equal(payment?.refunds.length, 1);
+  assert.equal(payment?.refunds[0]?.status, 'succeeded');
+});
+
+test('Reconcile: no second refund dispatch', async () => {
+  resetGateway();
+  const seeded = await seedValidPayment({ amount: 100 });
+  const token = await signAppJwt(adminEmail);
+  const refundId = uid('re_test');
+
+  stripeRefundHandler = async () => ({ id: refundId, status: 'pending', amount: 10000, currency: 'bdt', metadata: { refundAttemptId: 'attempt_re' } });
+  const initiated = await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds`, token, { amount: 100 });
+  const attemptId = initiated.body.data.refundAttemptId;
+
+  stripeRetrieveHandler = async (id) => ({ id, status: 'succeeded', amount: 10000, currency: 'bdt', payment_intent: seeded.paymentIntentId, charge: seeded.chargeId, metadata: { refundAttemptId: attemptId } });
+
+  await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds/${attemptId}/reconcile`, token);
+  await httpJson('POST', `/api/admin/payments/${seeded.paymentId}/refunds/${attemptId}/reconcile`, token);
+
   assert.equal(gatewayCalls.length, 1);
 });

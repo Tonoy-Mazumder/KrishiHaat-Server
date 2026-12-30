@@ -56,6 +56,9 @@ export interface StripeRefundResponse {
   amount: number;
   currency?: string | undefined;
   failure_reason?: string | null | undefined;
+  payment_intent?: string | { id?: string } | null | undefined;
+  charge?: string | { id?: string } | null | undefined;
+  metadata?: Record<string, string> | null | undefined;
 }
 
 /**
@@ -68,8 +71,39 @@ export type CreateStripeRefund = (
   options: { idempotencyKey: string }
 ) => Promise<StripeRefundResponse>;
 
+export type RetrieveStripeRefund = (
+  refundId: string,
+  options?: { idempotencyKey?: string }
+) => Promise<StripeRefundResponse>;
+
 export interface RefundPaymentOptions {
   createStripeRefund?: CreateStripeRefund;
+}
+
+export interface ReconcilePaymentRefundOptions {
+  retrieveStripeRefund?: RetrieveStripeRefund;
+}
+
+export interface ReconcilePaymentRefundResult {
+  refundAttemptId: string;
+  outcome: 'settled' | 'unchanged' | 'inconclusive';
+  reason:
+    | 'settled'
+    | 'not_found_locally'
+    | 'no_gateway_refund_id'
+    | 'ownership_mismatch'
+    | 'amount_mismatch'
+    | 'currency_mismatch'
+    | 'metadata_mismatch'
+    | 'retrieval_failed'
+    | 'no_change'
+    | 'already_settled';
+  status: RefundStatus;
+  refundStatus: PaymentRefundStatus;
+  refundAmount: number;
+  refundableAmount: number;
+  gatewayRefundId?: string;
+  retrievedStatus?: string | undefined;
 }
 
 export interface AdminRefundResult {
@@ -229,6 +263,13 @@ function createDefaultStripeRefund(
   const stripe = new Stripe(secretKey);
 
   return (params, options) => stripe.refunds.create(params, options);
+}
+
+function createDefaultStripeRefundRetrieval(
+  secretKey: string
+): RetrieveStripeRefund {
+  const stripe = new Stripe(secretKey);
+  return (refundId) => stripe.refunds.retrieve(refundId);
 }
 
 function buildReturnUrl(frontendUrl: string, path: string, sessionIdPlaceholder = false): string {
@@ -1935,5 +1976,270 @@ export async function initiatePaymentRefund(
     refundableAmount: toMajorBdt(
       Math.max(0, toPoisha(finalPayment.amount) - finalSucceededPoisha)
     ),
+  };
+}
+
+/**
+ * Direct-retrieval reconciliation (Step 12.8.2 / Phase 1).
+ *
+ * Retrieves an existing Stripe refund by its persisted `gatewayRefundId` and, when
+ * the evidence is sufficient and matches the local attempt, settles it through
+ * the existing promote-only `applyRefundOutcome()` path. Never dispatches a new
+ * refund and never regenerates or alters the original idempotency key.
+ *
+ * If retrieval fails, ownership/amount/currency/metadata mismatches, or the
+ * attempt has no `gatewayRefundId`, the attempt stays `processing` with its
+ * reservation held and the result is `inconclusive`.
+ */
+export async function reconcilePaymentRefund(
+  rawPaymentId: unknown,
+  rawRefundAttemptId: unknown,
+  adminEmail: string | undefined,
+  options: ReconcilePaymentRefundOptions = {}
+): Promise<ReconcilePaymentRefundResult> {
+  const normalizedAdminEmail = (adminEmail ?? '').trim().toLowerCase();
+  if (normalizedAdminEmail === '') {
+    throw new AppHttpError(401, 'Unauthorized: authentication required.');
+  }
+
+  if (typeof rawPaymentId !== 'string' || !OBJECT_ID_PATTERN.test(rawPaymentId)) {
+    throw new AppHttpError(400, 'Invalid payment ID.');
+  }
+  if (typeof rawRefundAttemptId !== 'string' || rawRefundAttemptId === '') {
+    throw new AppHttpError(400, 'Invalid refund attempt ID.');
+  }
+
+  const secretKey = resolveStripeSecretKey();
+  if (!secretKey) {
+    throw new AppHttpError(503, 'Payment service is currently unavailable.');
+  }
+
+  const paymentId = new mongoose.Types.ObjectId(rawPaymentId);
+  const payment = await PaymentModel.findById(paymentId).lean();
+  if (!payment) {
+    throw new AppHttpError(404, 'Payment not found.');
+  }
+
+  const entry = Array.isArray(payment.refunds)
+    ? payment.refunds.find((refund) => refund.refundAttemptId === rawRefundAttemptId)
+    : undefined;
+  if (!entry) {
+    throw new AppHttpError(404, 'Refund attempt not found.');
+  }
+
+  const computeSummary = () => {
+    const refunds = Array.isArray(payment.refunds) ? payment.refunds : [];
+    const summary = deriveRefundSummary(refunds);
+    const succeededPoisha = sumPoisha(refunds, ['succeeded']);
+    return {
+      status: entry.status,
+      refundStatus: summary.refundStatus ?? 'processing',
+      refundAmount: summary.refundAmount,
+      refundableAmount: toMajorBdt(
+        Math.max(0, toPoisha(payment.amount) - succeededPoisha)
+      ),
+    };
+  };
+
+  // No gateway refund id → cannot retrieve; stay processing.
+  if (!entry.gatewayRefundId) {
+    const s = computeSummary();
+    return {
+      refundAttemptId: entry.refundAttemptId,
+      outcome: 'inconclusive',
+      reason: 'no_gateway_refund_id',
+      status: s.status,
+      refundStatus: s.refundStatus,
+      refundAmount: s.refundAmount,
+      refundableAmount: s.refundableAmount,
+    };
+  }
+
+  const retrieve =
+    options.retrieveStripeRefund ?? createDefaultStripeRefundRetrieval(secretKey);
+
+  let retrieved: StripeRefundResponse;
+  try {
+    retrieved = await retrieve(entry.gatewayRefundId);
+  } catch {
+    const s = computeSummary();
+    return {
+      refundAttemptId: entry.refundAttemptId,
+      outcome: 'inconclusive',
+      reason: 'retrieval_failed',
+      status: s.status,
+      refundStatus: s.refundStatus,
+      refundAmount: s.refundAmount,
+      refundableAmount: s.refundableAmount,
+      gatewayRefundId: entry.gatewayRefundId,
+    };
+  }
+
+  // Ownership check (only when both sides have an id).
+  const paymentIntentId = extractStripeId(payment.stripePaymentIntentId, 'pi_');
+  const chargeId = extractStripeId(payment.stripeChargeId, 'ch_');
+  const retrievedPi = extractStripeId(retrieved.payment_intent, 'pi_');
+  const retrievedCharge = extractStripeId(retrieved.charge, 'ch_');
+
+  if (paymentIntentId && retrievedPi && retrievedPi !== paymentIntentId) {
+    const s = computeSummary();
+    return {
+      refundAttemptId: entry.refundAttemptId,
+      outcome: 'inconclusive',
+      reason: 'ownership_mismatch',
+      status: s.status,
+      refundStatus: s.refundStatus,
+      refundAmount: s.refundAmount,
+      refundableAmount: s.refundableAmount,
+      gatewayRefundId: entry.gatewayRefundId,
+      retrievedStatus: retrieved.status ?? undefined,
+    };
+  }
+  if (chargeId && retrievedCharge && retrievedCharge !== chargeId) {
+    const s = computeSummary();
+    return {
+      refundAttemptId: entry.refundAttemptId,
+      outcome: 'inconclusive',
+      reason: 'ownership_mismatch',
+      status: s.status,
+      refundStatus: s.refundStatus,
+      refundAmount: s.refundAmount,
+      refundableAmount: s.refundableAmount,
+      gatewayRefundId: entry.gatewayRefundId,
+      retrievedStatus: retrieved.status ?? undefined,
+    };
+  }
+
+  // Amount check (poisha).
+  if (toPoisha(retrieved.amount / 100) !== toPoisha(entry.amount)) {
+    const s = computeSummary();
+    return {
+      refundAttemptId: entry.refundAttemptId,
+      outcome: 'inconclusive',
+      reason: 'amount_mismatch',
+      status: s.status,
+      refundStatus: s.refundStatus,
+      refundAmount: s.refundAmount,
+      refundableAmount: s.refundableAmount,
+      gatewayRefundId: entry.gatewayRefundId,
+      retrievedStatus: retrieved.status ?? undefined,
+    };
+  }
+
+  // Currency check.
+  if (retrieved.currency && retrieved.currency.toLowerCase() !== payment.currency.toLowerCase()) {
+    const s = computeSummary();
+    return {
+      refundAttemptId: entry.refundAttemptId,
+      outcome: 'inconclusive',
+      reason: 'currency_mismatch',
+      status: s.status,
+      refundStatus: s.refundStatus,
+      refundAmount: s.refundAmount,
+      refundableAmount: s.refundableAmount,
+      gatewayRefundId: entry.gatewayRefundId,
+      retrievedStatus: retrieved.status ?? undefined,
+    };
+  }
+
+  // Metadata check.
+  const retrievedMetadata = (retrieved.metadata ?? {}) as Record<string, string | undefined>;
+  if (
+    retrievedMetadata['refundAttemptId'] !== undefined &&
+    retrievedMetadata['refundAttemptId'] !== entry.refundAttemptId
+  ) {
+    const s = computeSummary();
+    return {
+      refundAttemptId: entry.refundAttemptId,
+      outcome: 'inconclusive',
+      reason: 'metadata_mismatch',
+      status: s.status,
+      refundStatus: s.refundStatus,
+      refundAmount: s.refundAmount,
+      refundableAmount: s.refundableAmount,
+      gatewayRefundId: entry.gatewayRefundId,
+      retrievedStatus: retrieved.status ?? undefined,
+    };
+  }
+
+  // Map Stripe status.
+  const targetStatus = mapStripeRefundStatus(retrieved.status);
+  if (targetStatus === null) {
+    const s = computeSummary();
+    return {
+      refundAttemptId: entry.refundAttemptId,
+      outcome: 'inconclusive',
+      reason: 'retrieval_failed',
+      status: s.status,
+      refundStatus: s.refundStatus,
+      refundAmount: s.refundAmount,
+      refundableAmount: s.refundableAmount,
+      gatewayRefundId: entry.gatewayRefundId,
+      retrievedStatus: retrieved.status ?? undefined,
+    };
+  }
+
+  // Already terminal → no change.
+  if (entry.status === 'succeeded' || entry.status === 'failed') {
+    const s = computeSummary();
+    return {
+      refundAttemptId: entry.refundAttemptId,
+      outcome: 'unchanged',
+      reason: 'already_settled',
+      status: s.status,
+      refundStatus: s.refundStatus,
+      refundAmount: s.refundAmount,
+      refundableAmount: s.refundableAmount,
+      gatewayRefundId: entry.gatewayRefundId,
+      retrievedStatus: retrieved.status ?? undefined,
+    };
+  }
+
+  // Settle through existing promote-only path.
+  try {
+    await applyRefundOutcome({
+      paymentId,
+      refundAttemptId: entry.refundAttemptId,
+      status: targetStatus,
+      gatewayRefundId: retrieved.id,
+      verifiedAt: targetStatus === 'succeeded' ? new Date() : undefined,
+      gatewayResponse: sanitizeRefundGatewayResponse(retrieved),
+    });
+  } catch {
+    const s = computeSummary();
+    return {
+      refundAttemptId: entry.refundAttemptId,
+      outcome: 'inconclusive',
+      reason: 'retrieval_failed',
+      status: s.status,
+      refundStatus: s.refundStatus,
+      refundAmount: s.refundAmount,
+      refundableAmount: s.refundableAmount,
+      gatewayRefundId: entry.gatewayRefundId,
+      retrievedStatus: retrieved.status ?? undefined,
+    };
+  }
+
+  // Re-read final state.
+  const finalPayment = await PaymentModel.findById(paymentId).lean();
+  const finalRefunds = Array.isArray(finalPayment?.refunds) ? finalPayment.refunds : [];
+  const finalEntry = finalRefunds.find(
+    (refund) => refund.refundAttemptId === entry.refundAttemptId
+  );
+  const finalSummaryObj = deriveRefundSummary(finalRefunds);
+  const finalSucceededPoisha = sumPoisha(finalRefunds, ['succeeded']);
+
+  return {
+    refundAttemptId: entry.refundAttemptId,
+    outcome: 'settled',
+    reason: 'settled',
+    status: finalEntry?.status ?? targetStatus,
+    refundStatus: finalSummaryObj.refundStatus ?? 'processing',
+    refundAmount: finalSummaryObj.refundAmount,
+    refundableAmount: toMajorBdt(
+      Math.max(0, toPoisha(payment.amount) - finalSucceededPoisha)
+    ),
+    gatewayRefundId: retrieved.id,
+    retrievedStatus: retrieved.status ?? undefined,
   };
 }

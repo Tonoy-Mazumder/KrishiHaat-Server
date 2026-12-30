@@ -8,6 +8,7 @@ import {
   type CreateStripeRefund,
   initiatePaymentRefund,
   listAdminPayments,
+  reconcilePaymentRefund,
 } from '../payment/payment.service.js';
 
 function handleControllerError(
@@ -99,6 +100,35 @@ export async function initiateRefundController(
     );
 
     res.status(201).json({
+      success: true,
+      data: result,
+    });
+  } catch (error) {
+    handleControllerError(error, res, next);
+  }
+}
+
+export async function reconcileRefundController(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const createStripeRefund = req.app.get('createStripeRefund') as
+      | CreateStripeRefund
+      | undefined;
+    const retrieveStripeRefund = req.app.get('retrieveStripeRefund') as
+      | import('../payment/payment.service.js').RetrieveStripeRefund
+      | undefined;
+
+    const result = await reconcilePaymentRefund(
+      req.params['paymentId'],
+      req.params['refundAttemptId'],
+      req.user?.email,
+      retrieveStripeRefund ? { retrieveStripeRefund } : undefined
+    );
+
+    res.status(200).json({
       success: true,
       data: result,
     });

@@ -4,6 +4,7 @@ import {
   listUsersController,
   listAdminPaymentsController,
   initiateRefundController,
+  reconcileRefundController,
   verifyOperatorController,
 } from './admin.controller.js';
 
@@ -25,4 +26,11 @@ adminRouter.post(
   verifyToken,
   verifyAdmin,
   initiateRefundController
+);
+
+adminRouter.post(
+  '/payments/:paymentId/refunds/:refundAttemptId/reconcile',
+  verifyToken,
+  verifyAdmin,
+  reconcileRefundController
 );
