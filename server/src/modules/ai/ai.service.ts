@@ -215,10 +215,10 @@ function buildPrompt(message: string, crops: ICropDocument[], batches: IBatchDoc
  * Reads the API key from the typed environment configuration (env.geminiApiKey).
  * Returns the plain text response; errors are wrapped for the caller.
  */
+import { GoogleGenAI } from '@google/genai';
+
 async function callGemini(textPrompt: string): Promise<string> {
   // @google/genai v3 SDK — GoogleGenAI initializer (reads key from env)
-  const { GoogleGenAI } = require('@google/genai');
-
   const apiKey = env.geminiApiKey;
   if (!apiKey || apiKey.trim() === '') {
     throw new Error('Gemini API key is not configured.');
@@ -242,6 +242,31 @@ async function callGemini(textPrompt: string): Promise<string> {
   }
 
   return generatedText;
+}
+
+/**
+ * Determines a stable, non-sensitive failure category for logging.
+ * Only used for sanitized diagnostics — never exposed to clients.
+ */
+function classifyError(lower: string, error: Error): string {
+  const e = error as { status?: number };
+  const http = typeof e.status === 'number' ? e.status : undefined;
+  if (http === 429 || lower.includes('quota') || lower.includes('resource_exhausted')) {
+    return 'rate_limit';
+  }
+  if (
+    http === 503 ||
+    lower.includes('api key') ||
+    lower.includes('authentication') ||
+    lower.includes('not configured') ||
+    lower.includes('unavailable')
+  ) {
+    return 'unavailable';
+  }
+  if (lower.includes('must be') || lower.includes('non-empty')) {
+    return 'validation';
+  }
+  return 'internal';
 }
 
 /**
@@ -282,6 +307,15 @@ export async function getAIResponse(
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     const lower = msg.toLowerCase();
+
+    // Sanitized server-side diagnostics: never log the API key, auth headers,
+    // or full request bodies — only the failure category and safe status text.
+    console.error(
+      `[ai] Gemini provider failure — category: %s, status: %s, message: %s`,
+      classifyError(lower, error as Error),
+      (error as { status?: number })?.status ?? 'unknown',
+      lower.slice(0, 200)
+    );
 
     // Prefer structured SDK error properties when they are available.
     // The installed @google/genai v3.12.0 surfaces the HTTP status on the
