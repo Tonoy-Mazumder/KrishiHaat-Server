@@ -1,6 +1,11 @@
 import { Router } from 'express';
 import { verifyAdmin, verifyToken } from '../../middlewares/auth.middleware.js';
-import { listUsersController, verifyOperatorController } from './admin.controller.js';
+import {
+  listUsersController,
+  listAdminPaymentsController,
+  initiateRefundController,
+  verifyOperatorController,
+} from './admin.controller.js';
 
 export const adminRouter: Router = Router();
 
@@ -11,4 +16,13 @@ adminRouter.patch(
   verifyToken,
   verifyAdmin,
   verifyOperatorController
+);
+
+adminRouter.get('/payments', verifyToken, verifyAdmin, listAdminPaymentsController);
+
+adminRouter.post(
+  '/payments/:paymentId/refunds',
+  verifyToken,
+  verifyAdmin,
+  initiateRefundController
 );

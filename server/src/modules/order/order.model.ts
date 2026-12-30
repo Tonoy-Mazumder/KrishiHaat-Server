@@ -22,15 +22,17 @@ export const ORDER_STATUSES: OrderStatus[] = [
 
 /**
  * Allowed order payment statuses (Req — D2 database design, §3.4).
- * The Proposed fourth value `refunded` is intentionally not included yet;
- * it is only written after a fully verified gateway refund (D4 refined).
+ * The Proposed fourth value `refunded` is written only after a fully verified
+ * gateway refund whose cumulative succeeded amount equals the payment amount
+ * on integer poisha (D4 refined / API-06).
  */
-export type OrderPaymentStatus = 'unpaid' | 'paid' | 'refund_pending';
+export type OrderPaymentStatus = 'unpaid' | 'paid' | 'refund_pending' | 'refunded';
 
 export const ORDER_PAYMENT_STATUSES: OrderPaymentStatus[] = [
   'unpaid',
   'paid',
   'refund_pending',
+  'refunded',
 ];
 
 /**

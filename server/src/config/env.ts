@@ -22,6 +22,7 @@ export interface EnvConfig {
   paymentStripeEligibilityConfirmed: boolean;
   paymentPendingTtlMinutes: number;
   paymentInitRateLimitMax: number;
+  paymentRefundRateLimitMax: number;
   stripeSecretKey?: string | undefined;
   stripeWebhookSecret?: string | undefined;
   serverPublicUrl?: string | undefined;
@@ -31,6 +32,7 @@ export interface EnvConfig {
 const MIN_SECRET_LENGTH = 32;
 const DEFAULT_PAYMENT_PENDING_TTL_MINUTES = 30;
 const DEFAULT_PAYMENT_INIT_RATE_LIMIT_MAX = 10;
+const DEFAULT_PAYMENT_REFUND_RATE_LIMIT_MAX = 20;
 
 function parsePort(rawPort: string | undefined): number {
   if (!rawPort || rawPort.trim() === '') {
@@ -224,6 +226,10 @@ function loadEnv(): EnvConfig {
     process.env.PAYMENT_INIT_RATE_LIMIT_MAX,
     DEFAULT_PAYMENT_INIT_RATE_LIMIT_MAX
   );
+  const paymentRefundRateLimitMax = parseOptionalPositiveInteger(
+    process.env.PAYMENT_REFUND_RATE_LIMIT_MAX,
+    DEFAULT_PAYMENT_REFUND_RATE_LIMIT_MAX
+  );
   const stripeSecretKey = parseOptionalString(process.env.STRIPE_SECRET_KEY);
   const stripeWebhookSecret = parseOptionalString(process.env.STRIPE_WEBHOOK_SECRET);
   const serverPublicUrl = parseOptionalString(process.env.SERVER_PUBLIC_URL);
@@ -281,6 +287,7 @@ function loadEnv(): EnvConfig {
     paymentStripeEligibilityConfirmed,
     paymentPendingTtlMinutes,
     paymentInitRateLimitMax,
+    paymentRefundRateLimitMax,
     stripeSecretKey,
     stripeWebhookSecret,
     serverPublicUrl,
