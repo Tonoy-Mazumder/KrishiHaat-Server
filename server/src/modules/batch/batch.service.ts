@@ -387,7 +387,7 @@ export async function createBatch(
     deliveryCharge,
     status: 'open',
     operatorName: operator.name,
-    operatorEmail: operator.email,
+    operatorEmail: operator.email.trim().toLowerCase(),
     farmName: operator.farmName ?? '',
   });
 
@@ -509,7 +509,7 @@ export async function updateBatch(
   }
 
   // Only the owning operator may update.
-  if (batch.operatorEmail !== operatorEmail.trim().toLowerCase()) {
+  if (batch.operatorEmail.trim().toLowerCase() !== operatorEmail.trim().toLowerCase()) {
     throw new AppHttpError(
       403,
       'Forbidden: you do not own this batch.'
