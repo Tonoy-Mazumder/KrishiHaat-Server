@@ -14,6 +14,7 @@ import { batchRouter } from './modules/batch/batch.route.js';
 import { cropRouter } from './modules/crop/crop.route.js';
 import { orderRouter } from './modules/order/order.route.js';
 import { operatorRouter } from './modules/operator/operator.route.js';
+import { districtsRouter } from './modules/reference-data/districts.route.js';
 import {
   paymentHistoryRouter,
   paymentRouter,
@@ -53,6 +54,7 @@ export function createApp(auth: AppAuth): Express {
     });
   });
 
+  app.use('/api/v1/reference-data', districtsRouter);
   app.use('/api/users', userRouter);
   app.use('/api/admin', adminRouter);
   app.use('/api/crops', cropRouter);
