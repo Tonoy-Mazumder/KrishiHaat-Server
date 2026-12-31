@@ -1101,17 +1101,38 @@ export async function processStripeWebhook(
             return;
           }
 
-          // No payment record exists; apply the §9.2 safety path
+          // No payment record exists; expired session is an unpaid cancellation.
           await OrderModel.updateOne(
             { _id: order._id },
             {
               $set: {
-                status: 'cancelled',
-                paymentStatus: 'refund_pending',
+                status: 'failed',
+                paymentStatus: 'unpaid',
               },
             },
             { session }
           );
+
+          const sessionObject = eventObj.data.object as Stripe.Checkout.Session;
+          await PaymentModel.create([{
+            gateway: 'stripe',
+            orderId: order._id,
+            batchId: order.batchId,
+            tranId: order.tranId,
+            amount: order.totalAmount,
+            currency: 'BDT',
+            status: 'CANCELLED',
+            gatewayStatus: sessionObject.status ?? 'expired',
+            buyerEmail: order.buyerEmail,
+            operatorEmail: order.operatorEmail,
+            cropName: order.batchTitle,
+            stripeEventId: eventObj.id,
+            stripeSessionId: sessionObject.id,
+            rawGatewayResponse: {
+              stripeSessionId: sessionObject.id,
+              stripeEventId: eventObj.id,
+            },
+          }], { session });
 
           acknowledged = true;
           return;

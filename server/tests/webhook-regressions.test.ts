@@ -450,7 +450,7 @@ test('payment_intent.canceled after VALID payment exists does not downgrade orde
   assert.equal(updatedOrder?.paymentStatus, 'paid');
 });
 
-test('checkout.session.expired with no payment record is handled safely without mutating a pending order unexpectedly', async () => {
+test('checkout.session.expired with no payment record fails the order unpaid and saves one CANCELLED payment record', async () => {
   await PaymentModel.deleteMany({});
   await OrderModel.deleteMany({});
   await BatchModel.deleteMany({});
@@ -458,27 +458,39 @@ test('checkout.session.expired with no payment record is handled safely without 
   const batchId = await seedBatch(100);
   const order = await seedPendingOrder({ batchId, quantityKg: 10, totalAmount: 1250, status: 'pending', paymentStatus: 'unpaid' });
 
+  const sessionId = uid('cs_reg');
   const event = signedEvent('checkout.session.expired', {
-    id: uid('cs_reg'),
+    id: sessionId,
     object: 'checkout.session',
+    status: 'expired',
     client_reference_id: order.tranId,
-    payment_intent: uid('pi_reg'),
   });
 
   const res = await httpWebhook(event);
   assert.equal(res.status, 200);
   assert.deepEqual(res.body, { received: true });
 
-  // No payment record should be created by an expired session.
   const payments = await PaymentModel.find({ orderId: order._id }).lean();
-  assert.equal(payments.length, 0);
+  assert.equal(payments.length, 1);
+  const payment = payments[0];
+  assert.equal(payment?.gateway, 'stripe');
+  assert.equal(String(payment?.orderId), String(order._id));
+  assert.equal(String(payment?.batchId), String(order.batchId));
+  assert.equal(payment?.tranId, order.tranId);
+  assert.equal(payment?.amount, order.totalAmount);
+  assert.equal(payment?.currency, 'BDT');
+  assert.equal(payment?.status, 'CANCELLED');
+  assert.equal(payment?.gatewayStatus, 'expired');
+  assert.equal(payment?.buyerEmail, order.buyerEmail);
+  assert.equal(payment?.operatorEmail, order.operatorEmail);
+  assert.equal(payment?.stripeSessionId, sessionId);
+  assert.equal(payment?.stripeEventId, event.id);
+  assert.equal(payment?.stripePaymentIntentId, undefined);
+  assert.equal(payment?.stripeChargeId, undefined);
 
-  // Order should remain safely non-paid. (Current implementation sets
-  // cancelled/refund_pending; this assertion documents expected safe behavior:
-  // no paid/confirmed state and no inventory side effect.)
   const updatedOrder = await OrderModel.findById(order._id).lean();
-  assert.notEqual(updatedOrder?.paymentStatus, 'paid');
-  assert.notEqual(updatedOrder?.status, 'confirmed');
+  assert.equal(updatedOrder?.status, 'failed');
+  assert.equal(updatedOrder?.paymentStatus, 'unpaid');
 
   const updatedBatch = await BatchModel.findById(batchId).lean();
   assert.equal(updatedBatch?.availableKg, 100);
