@@ -44,8 +44,12 @@ function buildAuthInstance() {
     secret: env.betterAuthSecret,
     baseURL: env.betterAuthUrl,
     trustedOrigins: env.trustedOrigins,
-    cookieSameSite: 'none',
-    cookieSecure: true,
+    advanced: {
+      defaultCookieAttributes: {
+        sameSite: 'none',
+        secure: true,
+      },
+    },
     // Omit `client` so Better Auth does not assume standalone MongoDB supports transactions.
     database: mongodbAdapter(db),
     emailAndPassword: {
