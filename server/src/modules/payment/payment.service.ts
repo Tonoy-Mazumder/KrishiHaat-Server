@@ -933,13 +933,16 @@ export async function processStripeWebhook(
           const chargeId = extractChargeIdFromPaymentIntent(pi);
           const metadata = pi.metadata as Record<string, string>;
 
-          if (!metadata?.orderId || !metadata?.buyerEmail) {
+          const orderIdValue = metadata?.orderId;
+          const buyerEmailValue = metadata?.buyerEmail;
+          const orderIdPattern = /^[0-9a-fA-F]{24}$/;
+          if (typeof orderIdValue !== 'string' || !orderIdPattern.test(orderIdValue) || typeof buyerEmailValue !== 'string' || !buyerEmailValue) {
             acknowledged = true;
             return;
           }
 
-          const orderId = new mongoose.Types.ObjectId(metadata.orderId);
-          const order = await OrderModel.findOne({ _id: orderId, buyerEmail: metadata.buyerEmail }).session(session);
+          const orderId = new mongoose.Types.ObjectId(orderIdValue);
+          const order = await OrderModel.findOne({ _id: orderId, buyerEmail: buyerEmailValue }).session(session);
 
           if (!order) {
             acknowledged = true;
@@ -1002,13 +1005,16 @@ export async function processStripeWebhook(
           const chargeId = extractChargeIdFromPaymentIntent(pi);
           const metadata = pi.metadata as Record<string, string>;
 
-          if (!metadata?.orderId || !metadata?.buyerEmail) {
+          const orderIdValue = metadata?.orderId;
+          const buyerEmailValue = metadata?.buyerEmail;
+          const orderIdPattern = /^[0-9a-fA-F]{24}$/;
+          if (typeof orderIdValue !== 'string' || !orderIdPattern.test(orderIdValue) || typeof buyerEmailValue !== 'string' || !buyerEmailValue) {
             acknowledged = true;
             return;
           }
 
-          const orderId = new mongoose.Types.ObjectId(metadata.orderId);
-          const order = await OrderModel.findOne({ _id: orderId, buyerEmail: metadata.buyerEmail }).session(session);
+          const orderId = new mongoose.Types.ObjectId(orderIdValue);
+          const order = await OrderModel.findOne({ _id: orderId, buyerEmail: buyerEmailValue }).session(session);
 
           if (!order) {
             acknowledged = true;
@@ -1235,11 +1241,26 @@ export async function processStripeWebhook(
       }
     });
   } catch (error) {
-    // Transaction aborted -- the claim rolls back so Stripe redelivers.
-    // Do not send a success status so Stripe retries the delivery.
-    console.error('Webhook transaction failed:', error instanceof Error ? error.stack : error);
-    res.status(500).json({ success: false, message: 'Webhook processing failed.' });
-    return;
+    const err = error as { code?: unknown; keyPattern?: Record<string, unknown>; keyValue?: Record<string, unknown> } | null;
+    const isStripeEventDuplicate =
+      err !== null &&
+      typeof err === 'object' &&
+      err.code === 11000 &&
+      !!err.keyPattern &&
+      Object.prototype.hasOwnProperty.call(err.keyPattern, 'stripeEventId') &&
+      !!err.keyValue &&
+      Object.prototype.hasOwnProperty.call(err.keyValue, 'stripeEventId') &&
+      err.keyValue['stripeEventId'] === eventObj.id;
+
+    if (isStripeEventDuplicate) {
+      acknowledged = true;
+    } else {
+      // Transaction aborted -- the claim rolls back so Stripe redelivers.
+      // Do not send a success status so Stripe retries the delivery.
+      console.error('Webhook transaction failed:', error instanceof Error ? error.stack : error);
+      res.status(500).json({ success: false, message: 'Webhook processing failed.' });
+      return;
+    }
   } finally {
     await session.endSession();
   }
