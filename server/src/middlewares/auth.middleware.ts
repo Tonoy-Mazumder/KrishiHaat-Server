@@ -1,4 +1,9 @@
-import type { NextFunction, Request, RequestHandler, Response } from 'express';
+import type {
+  NextFunction,
+  Request,
+  RequestHandler,
+  Response,
+} from 'express';
 import { UserModel, type UserRole } from '../modules/user/user.model.js';
 import { verifyAppJwt } from '../utils/jwt.js';
 
@@ -29,10 +34,51 @@ function sendError(res: Response, status: number, message: string): void {
 }
 
 /**
- * Verifies the `Authorization: Bearer <token>` JWT and attaches `{ email }` to `req.user`.
- * Returns 401 if the token is missing, malformed, invalid, or expired.
+ * Optional authentication.
+ * Public requests are allowed without a token.
+ * Supplied tokens must be valid.
  */
-export function verifyToken(req: Request, res: Response, next: NextFunction): void {
+export function optionalAuth(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): void {
+  const authHeader = req.headers.authorization;
+
+  if (!authHeader) {
+    next();
+    return;
+  }
+
+  if (!authHeader.startsWith('Bearer ')) {
+    sendError(res, 401, 'Unauthorized: invalid Authorization header.');
+    return;
+  }
+
+  const token = authHeader.slice('Bearer '.length).trim();
+
+  if (!token) {
+    sendError(res, 401, 'Unauthorized: missing token.');
+    return;
+  }
+
+  try {
+    const payload = verifyAppJwt(token);
+    req.user = { email: payload.email };
+    next();
+  } catch {
+    sendError(res, 401, 'Unauthorized: invalid or expired token.');
+  }
+}
+
+/**
+ * Required authentication.
+ */
+export function verifyToken(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): void {
   const authHeader = req.headers.authorization;
 
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
@@ -41,6 +87,11 @@ export function verifyToken(req: Request, res: Response, next: NextFunction): vo
   }
 
   const token = authHeader.slice('Bearer '.length).trim();
+
+  if (!token) {
+    sendError(res, 401, 'Unauthorized: missing token.');
+    return;
+  }
 
   try {
     const payload = verifyAppJwt(token);
@@ -54,11 +105,14 @@ export function verifyToken(req: Request, res: Response, next: NextFunction): vo
 }
 
 /**
- * Creates a role-checking middleware that performs a fresh read-only lookup
- * by `req.user.email` on every protected request (D13, API-09).
+ * Checks the user's role from the database.
  */
 function requireRole(allowedRole: UserRole): RequestHandler {
-  return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  return async (
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> => {
     const email = req.user?.email;
 
     if (!email) {
