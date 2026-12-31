@@ -118,11 +118,13 @@ export async function createCrop(rawBody: unknown): Promise<ICrop> {
 }
 
 /**
- * List active crops for the public listing (Public).
- * Only `isActive: true` crops are returned.
+ * List crops for the given role.
+ * If `includeInactive` is false (default), only `isActive: true` crops are returned.
+ * If `includeInactive` is true, all crops are returned (admin only).
  */
-export async function listCrops(): Promise<ICrop[]> {
-  const crops = await CropModel.find({ isActive: true })
+export async function listCrops(includeInactive: boolean = false): Promise<ICrop[]> {
+  const filter = includeInactive ? {} : { isActive: true };
+  const crops = await CropModel.find(filter)
     .sort({ createdAt: -1, name: 1 })
     .lean();
 

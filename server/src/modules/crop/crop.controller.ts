@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from 'express';
 import { AppHttpError } from '../user/user.service.js';
+import { UserModel } from '../user/user.model.js';
 import {
   createCrop,
   deleteCrop,
@@ -25,7 +26,9 @@ function handleControllerError(
 
 /**
  * GET /api/crops
- * Returns the active crop master list (Public).
+ * Returns crops based on user role.
+ * Admin sees all crops (active + inactive); non-admin users see only active crops.
+ * Public (unauthenticated) requests see only active crops.
  */
 export async function listCropsController(
   req: Request,
@@ -33,7 +36,17 @@ export async function listCropsController(
   next: NextFunction
 ): Promise<void> {
   try {
-    const crops = await listCrops();
+    let includeInactive = false;
+
+    // Check if user is authenticated and is admin
+    if (req.user && req.user.email) {
+      const user = await UserModel.findOne({ email: req.user.email }).lean();
+      if (user && user.role === 'admin') {
+        includeInactive = true;
+      }
+    }
+
+    const crops = await listCrops(includeInactive);
     res.status(200).json({
       success: true,
       data: { crops },
